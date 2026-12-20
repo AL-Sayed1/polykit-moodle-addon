@@ -72,23 +72,97 @@
   border: 1px solid var(--border-hairline);
 }
 
-/* Moodle login sheet (rendered inside PolyKitSheet modal) */
+/* Moodle login sheet (rendered inside PolyKitSheet modal, scoped to .moodle-login-*) */
+.moodle-login-account {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--bg-card-subtle);
+  border: 1px solid var(--border-hairline);
+}
+.moodle-login-account-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.moodle-login-account-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.moodle-login-error {
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: 9px;
+  background: var(--red-soft, rgba(220, 68, 68, 0.12));
+  border: 1px solid var(--red, #e05a5a);
+  color: var(--red, #e05a5a);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
 .moodle-login-form {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 8px;
+  gap: 12px;
+  margin-top: 6px;
 }
-.moodle-login-form label {
+.moodle-login-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.moodle-login-field {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+.moodle-login-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.moodle-login-field .field-label {
+  margin-bottom: 0;
+}
+.moodle-login-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.moodle-login-switch-row {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: -2px;
+}
+.moodle-login-link {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  cursor: pointer;
+  text-align: left;
+}
+.moodle-login-link:hover {
+  text-decoration: underline;
+}
+.moodle-login-privacy {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-tertiary);
 }
 .moodle-login-presets {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 6px;
+  margin-bottom: 10px;
 }
 .moodle-empty {
   max-width: 520px;

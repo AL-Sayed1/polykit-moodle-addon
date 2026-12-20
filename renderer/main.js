@@ -160,27 +160,71 @@
         : '';
       const activeUrl = effectivePreset?.url || auth.baseUrl || '';
       const lockUrl = Boolean(effectivePreset?.lockUrl && effectivePreset?.url);
-      const signedIn = auth.authenticated && auth.userInfo;
+      const signedIn = Boolean(auth.authenticated && auth.userInfo);
       const accountHtml = signedIn
-        ? `<div class="pk-summary-row"><div class="pk-summary-text">
-            <span class="pk-summary-main">Signed in as ${esc(auth.userInfo.fullname || auth.userInfo.username || 'Moodle user')}</span>
-            <span class="pk-summary-sub">${esc([auth.userInfo.username, auth.baseUrl].filter(Boolean).join(' · '))}</span>
-          </div></div>`
+        ? `<div class="moodle-login-account">
+            <span class="moodle-login-account-name">Signed in as ${esc(auth.userInfo.fullname || auth.userInfo.username || 'Moodle user')}</span>
+            <span class="moodle-login-account-sub">${esc([auth.userInfo.username, auth.baseUrl].filter(Boolean).join(' · '))}</span>
+          </div>`
         : '';
+      let authMode = 'password';
+      let busy = false;
+      let primaryBtn = null;
+
+      const setError = (msg) => {
+        const el = $('pk-moodle-login-error');
+        if (!el) return;
+        if (msg) {
+          el.textContent = msg;
+          el.classList.remove('hidden');
+        } else {
+          el.textContent = '';
+          el.classList.add('hidden');
+        }
+      };
+
       const runOpen = async () => {
-        const res = await api.ui.sheet({
+        return api.ui.sheet({
           title: signedIn ? 'Moodle account' : effectivePreset?.label ? `Connect ${effectivePreset.label}` : 'Connect Moodle',
           text: signedIn
-            ? 'Sign in again to renew the connection or to switch accounts. You stay signed in until the new sign-in works.'
-            : effectivePreset?.description || 'Enter your Moodle site address and sign in with your username/password or a security token.',
+            ? 'Sign in again to renew your session or switch accounts.'
+            : effectivePreset?.description || 'Sign in to your university’s Moodle site.',
           html: `
             ${accountHtml}
             ${presetsHtml}
-            <form class="moodle-login-form" id="pk-moodle-login-form">
-              <label><span class="field-label">Moodle site</span><input class="input" name="baseUrl" type="url" placeholder="https://moodle.youruniversity.edu" value="${esc(activeUrl)}" ${lockUrl ? 'readonly' : ''} required /></label>
-              <label><span class="field-label">Username</span><input class="input" name="username" type="text" autocomplete="username" /></label>
-              <label><span class="field-label">Password</span><input class="input" name="password" type="password" autocomplete="current-password" /></label>
-              <label><span class="field-label">Or a security token (for SSO sites)</span><input class="input" name="token" type="password" autocomplete="off" /></label>
+            <div id="pk-moodle-login-error" class="moodle-login-error hidden" role="alert"></div>
+            <form class="moodle-login-form" id="pk-moodle-login-form" novalidate>
+              <label class="moodle-login-field">
+                <span class="field-label">Moodle site</span>
+                <input class="input" name="baseUrl" type="url" placeholder="https://moodle.youruniversity.edu" value="${esc(activeUrl)}" autocomplete="url" ${lockUrl ? 'readonly' : ''} required />
+              </label>
+              <div id="pk-moodle-cred-fields" class="moodle-login-group">
+                <label class="moodle-login-field">
+                  <span class="field-label">Username</span>
+                  <input class="input" name="username" type="text" placeholder="Student ID or username" autocomplete="username" />
+                </label>
+                <label class="moodle-login-field">
+                  <div class="moodle-login-field-head">
+                    <span class="field-label">Password</span>
+                    <button type="button" class="btn btn-ghost btn-xs" id="pk-moodle-toggle-pass">Show</button>
+                  </div>
+                  <input class="input" id="pk-moodle-pass-input" name="password" type="password" placeholder="••••••••" autocomplete="current-password" />
+                </label>
+              </div>
+              <div id="pk-moodle-token-fields" class="moodle-login-group hidden">
+                <label class="moodle-login-field">
+                  <div class="moodle-login-field-head">
+                    <span class="field-label">Security token</span>
+                    <button type="button" class="btn btn-ghost btn-xs" id="pk-moodle-toggle-token">Show</button>
+                  </div>
+                  <input class="input mono" id="pk-moodle-token-input" name="token" type="password" placeholder="Paste your Moodle Mobile token" autocomplete="off" />
+                </label>
+                <p class="moodle-login-hint">For SSO / Microsoft login sites: open Moodle → Preferences → Security keys and copy the <strong>Moodle mobile web service</strong> token.</p>
+              </div>
+              <div class="moodle-login-switch-row">
+                <button type="button" class="moodle-login-link" id="pk-moodle-switch-mode">Use a security token instead (SSO sites)</button>
+              </div>
+              <p class="moodle-login-privacy">Your password is never stored — PolyKit exchanges it once for a local Moodle Mobile token.</p>
             </form>`,
           buttons: [
             { label: 'Cancel', value: null },
@@ -188,17 +232,50 @@
               label: signedIn ? 'Sign in again' : 'Connect',
               primary: true,
               value: async () => {
+                if (busy) return undefined;
                 const form = $('pk-moodle-login-form');
                 if (!form) return null;
+                setError('');
                 const fd = new FormData(form);
-                const loginRes = await api.invoke('saveLogin', {
-                  baseUrl: String(fd.get('baseUrl') || '').trim(),
-                  username: String(fd.get('username') || '').trim(),
-                  password: String(fd.get('password') || ''),
-                  token: String(fd.get('token') || '').trim(),
-                });
+                const baseUrl = String(fd.get('baseUrl') || '').trim();
+                const username = authMode === 'password' ? String(fd.get('username') || '').trim() : '';
+                const password = authMode === 'password' ? String(fd.get('password') || '') : '';
+                const token = authMode === 'token' ? String(fd.get('token') || '').trim() : '';
+                if (!baseUrl) {
+                  setError('Enter your Moodle site address.');
+                  form.querySelector('input[name="baseUrl"]')?.focus();
+                  return undefined;
+                }
+                if (authMode === 'password' && (!username || !password)) {
+                  setError('Enter both your username and password.');
+                  form.querySelector(username ? 'input[name="password"]' : 'input[name="username"]')?.focus();
+                  return undefined;
+                }
+                if (authMode === 'token' && !token) {
+                  setError('Paste your Moodle security token.');
+                  $('pk-moodle-token-input')?.focus();
+                  return undefined;
+                }
+                busy = true;
+                const origLabel = primaryBtn?.textContent || (signedIn ? 'Sign in again' : 'Connect');
+                if (primaryBtn) {
+                  primaryBtn.disabled = true;
+                  primaryBtn.textContent = 'Connecting…';
+                }
+                let loginRes;
+                try {
+                  loginRes = await api.invoke('saveLogin', { baseUrl, username, password, token });
+                } catch (err) {
+                  loginRes = { success: false, message: err?.message || 'Could not connect to Moodle.' };
+                } finally {
+                  busy = false;
+                  if (primaryBtn) {
+                    primaryBtn.disabled = false;
+                    primaryBtn.textContent = origLabel;
+                  }
+                }
                 if (!loginRes?.success) {
-                  api.toast(loginRes?.message || 'Could not connect to Moodle.');
+                  setError(loginRes?.message || 'Could not connect to Moodle.');
                   return undefined;
                 }
                 auth = { authenticated: true, baseUrl: loginRes.baseUrl, userInfo: loginRes.userInfo };
@@ -208,28 +285,66 @@
                 api.render();
                 updateAuthGate();
                 api.toast('Connected to Moodle.');
-                const synced = await api.invoke('sync', { force: true }).catch(() => null);
-                if (synced?.success && synced.data) {
-                  cache = { ...cache, ...synced.data };
-                  syncStateFromAuthAndCache();
-                  api.render();
-                  features.moodleLayout?.switchMoodleTab(state.moodleTab || 'courses');
-                }
+                // Sync in the background so the login sheet closes immediately.
+                api.invoke('sync', { force: true })
+                  .then((synced) => {
+                    if (synced?.success && synced.data) {
+                      cache = { ...cache, ...synced.data };
+                      syncStateFromAuthAndCache();
+                      api.render();
+                      features.moodleLayout?.switchMoodleTab(state.moodleTab || 'courses');
+                    }
+                  })
+                  .catch(() => {});
                 return true;
               },
             },
           ],
         });
-        return res;
       };
-      // Wire preset buttons right after sheet mounts in DOM.
+      // Wire form interactions right after sheet mounts in DOM.
       setTimeout(() => {
+        const form = $('pk-moodle-login-form');
+        const sheet = form?.closest('.pk-sheet');
+        primaryBtn = sheet?.querySelector('.pk-sheet-actions .btn-primary') || null;
+        form?.addEventListener('submit', (e) => {
+          e.preventDefault();
+          primaryBtn?.click();
+        });
+        form?.addEventListener('input', () => setError(''));
+
+        const wireToggle = (btnId, inputId) => {
+          const btn = $(btnId);
+          const inp = $(inputId);
+          if (!btn || !inp) return;
+          btn.addEventListener('click', () => {
+            const show = inp.type === 'password';
+            inp.type = show ? 'text' : 'password';
+            btn.textContent = show ? 'Hide' : 'Show';
+          });
+        };
+        wireToggle('pk-moodle-toggle-pass', 'pk-moodle-pass-input');
+        wireToggle('pk-moodle-toggle-token', 'pk-moodle-token-input');
+
+        const switchBtn = $('pk-moodle-switch-mode');
+        const credGroup = $('pk-moodle-cred-fields');
+        const tokenGroup = $('pk-moodle-token-fields');
+        switchBtn?.addEventListener('click', () => {
+          authMode = authMode === 'password' ? 'token' : 'password';
+          credGroup?.classList.toggle('hidden', authMode !== 'password');
+          tokenGroup?.classList.toggle('hidden', authMode !== 'token');
+          switchBtn.textContent = authMode === 'password'
+            ? 'Use a security token instead (SSO sites)'
+            : 'Use username and password instead';
+          setError('');
+          (authMode === 'token' ? $('pk-moodle-token-input') : form?.querySelector('input[name="username"]'))?.focus();
+        });
+
         doc?.querySelectorAll('[data-moodle-preset]').forEach((btn) => {
           btn.addEventListener('click', () => {
             const p = loginProviders[Number(btn.dataset.moodlePreset)];
             if (!p) return;
             doc?.querySelectorAll('[data-moodle-preset]').forEach((b) => b.classList.toggle('btn-primary', b === btn));
-            const form = $('pk-moodle-login-form');
             if (form && p.url) {
               const urlInput = form.querySelector('input[name="baseUrl"]');
               if (urlInput) {
@@ -239,7 +354,12 @@
             }
           });
         });
-      }, 30);
+
+        // Focus username if site URL is already filled.
+        if (activeUrl && form) {
+          form.querySelector('input[name="username"]')?.focus();
+        }
+      }, 20);
       return runOpen();
     };
 
