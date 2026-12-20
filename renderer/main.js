@@ -306,7 +306,7 @@
         const res = await api.invoke('courseParticipants', courseId, false).catch(() => null);
         if (res?.success && Array.isArray(res.participants)) {
           state.courseTeachersByCourseId[courseId] = res.participants.filter((p) =>
-            (p.roles || []).some((r) => /teacher|lecturer|professor|instructor|tutor|manager/i.test(String(r.shortname || r.name || '')))
+            (p.roles || []).some((r) => /teacher|lecturer|professor|instructor|tutor|manager/i.test(String(r?.shortname || r?.name || r || '')))
           );
         }
         return state.courseTeachersByCourseId[courseId] || [];

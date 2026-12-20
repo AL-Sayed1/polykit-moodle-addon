@@ -324,6 +324,8 @@ function activate(api) {
       client.getRecentUpdates({ forceRefresh: force }).then((r) => r?.updates || []).catch(() => []),
     ]);
     const materials = [];
+    const teachers = [];
+    const teacherRoleRe = /teacher|lecturer|professor|instructor|tutor/i;
     for (const c of (Array.isArray(courses) ? courses : []).slice(0, 12)) {
       try {
         const secs = await client.getCourseContents(c.id, false);
@@ -343,17 +345,44 @@ function activate(api) {
           }
         }
       } catch {}
+      try {
+        const participants = await client.getCourseParticipants(c.id, false);
+        for (const u of Array.isArray(participants) ? participants : []) {
+          const roles = Array.isArray(u.roles) ? u.roles.map((r) => String(r?.shortname || r?.name || r || '')) : [];
+          const matchedRole = roles.find((r) => teacherRoleRe.test(r));
+          if (!matchedRole) continue;
+          teachers.push({
+            courseId: String(c.id),
+            courseCode: c.shortname || c.code || '',
+            name: u.fullname || 'Teacher',
+            role: matchedRole,
+            email: String(u.email || '').trim(),
+          });
+        }
+      } catch {}
     }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const normalizedAssignments = (Array.isArray(assignments) ? assignments : []).map((a) => {
+      const subStatus = String(a?.submission_status?.status || '').toLowerCase();
+      const gradeStatus = String(a?.submission_status?.grading_status || '').toLowerCase();
+      const due = Number(a?.duedate || a?.dueAt || 0);
+      let status = 'pending';
+      if (gradeStatus === 'graded') status = 'graded';
+      else if (subStatus === 'submitted') status = 'submitted';
+      else if (subStatus === 'draft') status = 'draft';
+      else if (due > 0 && due < nowSec) status = 'overdue';
+      return { ...a, status };
+    });
     const payload = {
       syncedAt: new Date().toISOString(),
       courses: Array.isArray(courses) ? courses : [],
-      assignments: Array.isArray(assignments) ? assignments : [],
+      assignments: normalizedAssignments,
       assessments: Array.isArray(quizzes) ? quizzes : [],
       grades: Array.isArray(grades) ? grades : [],
       announcements: Array.isArray(announcements) ? announcements : [],
       updates: Array.isArray(updates) ? updates : [],
       materials,
-      teachers: [],
+      teachers,
     };
     api.data.writeJson('coursework_cache.json', payload);
     api.emit('coursework-updated', payload);
