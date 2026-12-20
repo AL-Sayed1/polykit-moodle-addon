@@ -6,8 +6,11 @@ const path = require('path');
 const { normalizeMoodleUrl, MOODLE_URL_HINT } = require('./services/moodle/moodleUrl');
 const { createDataProviders } = require('./services/moodle/dataProviders');
 const { setHtmlParser } = require('./services/htmlLoader');
+const { setAddonParserLookup } = require('./services/moodle/questionParsers');
 const { MoodleClient } = require('./services/moodleClient');
 const { createConfigStore } = require('./services/configStore');
+const quizBank = require('./quizBank');
+const { moveLegacySignIn } = require('./legacySignIn');
 const ipcCore = require('./ipc/core');
 const ipcContent = require('./ipc/content');
 const ipcAssign = require('./ipc/assign');
@@ -102,10 +105,11 @@ function activate(api) {
     setHtmlParser(api.html.parse, api.html.parseFragment || null);
   }
   const stateStore = createAddonStateStore(api);
+  moveLegacySignIn(api, stateStore);
   const initial = stateStore.get();
   if (initial.token) api.log.redact(initial.token);
 
-  const client = new MoodleClient({ store: stateStore });
+  const client = new MoodleClient({ configStore: stateStore });
   const providers = createDataProviders(client);
   activeState = { api, stateStore, client, providers };
 
@@ -188,6 +192,9 @@ function activate(api) {
   });
 
   // Generic Study Hub quiz-bank import source.
+  // Other addons parse their own question types (CodeRunner's programming questions, for one).
+  setAddonParserLookup((qtype) => api.study.getQuestionParser('moodle', qtype));
+
   api.study.addImportSource({
     id: 'quiz-bank',
     label: 'Moodle Quizzes',
@@ -199,6 +206,8 @@ function activate(api) {
       return { success: true, cards: Array.isArray(rev?.questions) ? rev.questions : [] };
     },
   });
+
+  quizBank.register(api, client);
 
   // Inter-addon capability for campus SSO / data-provider addons.
   api.capabilities.provide('lms.moodle', {
@@ -353,6 +362,7 @@ function activate(api) {
 }
 
 function deactivate() {
+  setAddonParserLookup(null);
   activeState = null;
 }
 

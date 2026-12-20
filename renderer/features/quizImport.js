@@ -22,6 +22,14 @@
   // STUDY HUB: QUIZ BANK PICKER (MOODLE QUIZ IMPORT)
   // =========================================================================
   let quizPickerContext = { quizId: null, attemptId: null, targetDeckId: null };
+  let loadSeq = 0;
+
+  function showStatus(message) {
+    const status = $('qbank-status');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.remove('hidden');
+  }
 
   function syncQuizBankTargetDecks(courseCode = '', preferredDeckId = null) {
     const destSel = $('qbank-dest-mode');
@@ -81,9 +89,16 @@
     status?.classList.add('hidden');
     if (!cid || !listEl) return;
     listEl.innerHTML = `<div style="font-size:12px; color:var(--text-tertiary);">Fetching quizzes &amp; attempts from Moodle...</div>`;
-    const res = await polykit.study.quizSources(cid, force);
+    const seq = ++loadSeq;
+    let res;
+    try {
+      res = await polykit.moodle.quizSources(cid, force);
+    } catch (err) {
+      res = { success: false, message: err?.message };
+    }
+    if (seq !== loadSeq) return; // another course was picked meanwhile
     if (!res?.success) {
-      listEl.innerHTML = `<div style="font-size:12px; color:var(--red);">${esc(res?.message || 'Failed to load Moodle quizzes.')}</div>`;
+      listEl.innerHTML = `<div role="alert" style="font-size:12px; color:var(--red);">${esc(res?.message || 'Failed to load Moodle quizzes.')} Press Load Attempts to try again.</div>`;
       return;
     }
     const quizzes = res.quizzes || [];
@@ -120,7 +135,9 @@
                     </label>
                   `;
                 }).join('')
-              : `<div style="font-size:11.5px; color:var(--text-tertiary);">No attempts recorded yet for this quiz.</div>`}
+              : qz.error
+                ? `<div role="alert" style="font-size:11.5px; color:var(--red);">Couldn't load your attempts: ${esc(qz.error)}</div>`
+                : `<div style="font-size:11.5px; color:var(--text-tertiary);">No attempts recorded yet for this quiz.</div>`}
           </div>
         `;
       })
@@ -141,13 +158,13 @@
     const status = $('qbank-status');
     status?.classList.add('hidden');
 
-    if (!state.studyDecks.length && polykit?.study?.listDecks) {
-      const dRes = await polykit.study.listDecks().catch(() => null);
-      if (dRes?.success && Array.isArray(dRes.decks)) state.studyDecks = dRes.decks;
-    }
-    if (!state.settings?.study && polykit?.settings?.get) {
-      const sRes = await polykit.settings.get().catch(() => null);
-      if (sRes) state.settings = sRes;
+    try {
+      const dRes = await polykit.study.listDecks();
+      if (!dRes?.success) throw new Error(dRes?.message);
+      state.studyDecks = dRes.decks || [];
+      state.settings = await polykit.settings.get();
+    } catch (err) {
+      showStatus(`Couldn't read your Study Hub decks: ${err?.message || 'unknown error'}`);
     }
     if ($('qbank-dedupe')) {
       $('qbank-dedupe').checked = state.settings?.study?.quiz_import_dedupe !== false;
@@ -155,13 +172,18 @@
 
     if (sel) {
       let courses = state.allCourses?.length ? state.allCourses : state.courses;
-      if (!courses?.length && state.moodleAuth) {
-        const res = await polykit.moodle.courses(false).catch(() => null);
-        courses = res?.courses || [];
+      if (!courses?.length) {
+        try {
+          const res = await polykit.moodle.courses(false);
+          if (!res?.success) throw new Error(res?.message || 'Moodle did not return your courses.');
+          courses = res.courses || [];
+        } catch (err) {
+          showStatus(`Couldn't load your courses: ${err?.message || 'unknown error'}`);
+        }
       }
       sel.innerHTML = (courses || []).length
         ? courses.map((c) => `<option value="${esc(c.id)}" data-code="${esc(c.shortname || 'COURSE')}">${esc(c.shortname)} — ${esc(c.fullname)}</option>`).join('')
-        : `<option value="">Sign in to Moodle first</option>`;
+        : `<option value="">No Moodle courses</option>`;
 
       if (cleanOpts.courseId && Array.from(sel.options).some((o) => Number(o.value) === Number(cleanOpts.courseId))) {
         sel.value = String(cleanOpts.courseId);
@@ -176,6 +198,7 @@
       $('qbank-deck-title').value = `${activeCode} Quiz Question Bank`;
       syncQuizBankTargetDecks(activeCode, cleanOpts.targetDeckId || null);
       if (sel.value) await loadQuizBankSources(false, quizPickerContext);
+      else $('qbank-attempts-list').textContent = '';
     }
   }
 
@@ -228,26 +251,30 @@
       attemptNumber: Number(c.dataset.attNum),
       state: c.dataset.attState || '',
     }));
-    $('btn-qbank-import').disabled = true;
-    const res = await polykit.study.importQuizAttempts({
-      courseCode,
-      title,
-      targetDeckId,
-      createNew,
-      dedupe,
-      selections,
-    });
-    $('btn-qbank-import').disabled = false;
+    const button = $('btn-qbank-import');
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Importing…';
+    status.classList.add('hidden');
+    let res;
+    try {
+      res = await polykit.moodle.importQuizAttempts({ courseCode, title, targetDeckId, createNew, dedupe, selections });
+    } catch (err) {
+      res = { success: false, message: err?.message };
+    } finally {
+      button.disabled = false;
+      button.textContent = label;
+    }
     if (!res?.success) {
-      status.textContent = res?.message || 'Import failed.';
-      status.classList.remove('hidden');
+      showStatus(res?.message || 'Import failed.');
       return;
     }
     $('quiz-bank-picker-sheet')?.classList.add('hidden');
     const summaryBits = [`Imported ${res.added} new`];
     if (res.updated) summaryBits.push(`${res.updated} enriched`);
     if (res.skippedDuplicates) summaryBits.push(`${res.skippedDuplicates} duplicates skipped`);
-    if (res.errors?.length) summaryBits.push(`${res.errors.length} skipped (review disabled)`);
+    if (res.errors?.length) summaryBits.push(`${res.errors.length} attempt(s) could not be reviewed`);
+    if (res.missingImages) summaryBits.push(`${res.missingImages} picture(s) missing`);
     if (res.deck?.title) summaryBits.push(`into "${res.deck.title}"`);
     toast(summaryBits.join(' · '));
     state.studyNeedsRefresh = false;

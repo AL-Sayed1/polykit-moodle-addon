@@ -160,23 +160,32 @@
         : '';
       const activeUrl = effectivePreset?.url || auth.baseUrl || '';
       const lockUrl = Boolean(effectivePreset?.lockUrl && effectivePreset?.url);
-      let sheetRef = null;
+      const signedIn = auth.authenticated && auth.userInfo;
+      const accountHtml = signedIn
+        ? `<div class="pk-summary-row"><div class="pk-summary-text">
+            <span class="pk-summary-main">Signed in as ${esc(auth.userInfo.fullname || auth.userInfo.username || 'Moodle user')}</span>
+            <span class="pk-summary-sub">${esc([auth.userInfo.username, auth.baseUrl].filter(Boolean).join(' · '))}</span>
+          </div></div>`
+        : '';
       const runOpen = async () => {
         const res = await api.ui.sheet({
-          title: effectivePreset?.label ? `Connect ${effectivePreset.label}` : 'Connect Moodle',
-          text: effectivePreset?.description || 'Enter your Moodle site address and sign in with your username/password or a security token.',
+          title: signedIn ? 'Moodle account' : effectivePreset?.label ? `Connect ${effectivePreset.label}` : 'Connect Moodle',
+          text: signedIn
+            ? 'Sign in again to renew the connection or to switch accounts. You stay signed in until the new sign-in works.'
+            : effectivePreset?.description || 'Enter your Moodle site address and sign in with your username/password or a security token.',
           html: `
+            ${accountHtml}
             ${presetsHtml}
             <form class="moodle-login-form" id="pk-moodle-login-form">
-              <input class="input" name="baseUrl" type="url" placeholder="https://moodle.youruniversity.edu" value="${esc(activeUrl)}" ${lockUrl ? 'readonly' : ''} required />
-              <input class="input" name="username" type="text" placeholder="Username" autocomplete="username" />
-              <input class="input" name="password" type="password" placeholder="Password" autocomplete="current-password" />
-              <input class="input" name="token" type="password" placeholder="Or Moodle security token (for SSO sites)" autocomplete="off" />
+              <label><span class="field-label">Moodle site</span><input class="input" name="baseUrl" type="url" placeholder="https://moodle.youruniversity.edu" value="${esc(activeUrl)}" ${lockUrl ? 'readonly' : ''} required /></label>
+              <label><span class="field-label">Username</span><input class="input" name="username" type="text" autocomplete="username" /></label>
+              <label><span class="field-label">Password</span><input class="input" name="password" type="password" autocomplete="current-password" /></label>
+              <label><span class="field-label">Or a security token (for SSO sites)</span><input class="input" name="token" type="password" autocomplete="off" /></label>
             </form>`,
           buttons: [
             { label: 'Cancel', value: null },
             {
-              label: 'Connect',
+              label: signedIn ? 'Sign in again' : 'Connect',
               primary: true,
               value: async () => {
                 const form = $('pk-moodle-login-form');
@@ -211,7 +220,7 @@
             },
           ],
         });
-        return sheetRef || res;
+        return res;
       };
       // Wire preset buttons right after sheet mounts in DOM.
       setTimeout(() => {
@@ -481,6 +490,7 @@
         fullname: auth.userInfo.fullname || auth.userInfo.username || '',
         username: auth.userInfo.username || '',
         avatarUrl: auth.userInfo.userpictureurl || '',
+        siteUrl: auth.baseUrl || '',
       } : null),
       openConnect: () => openConnectSheet(),
       signOut: async () => {
@@ -490,7 +500,7 @@
 
     api.status.add({
       id: 'moodle',
-      label: (online) => (online ? 'Moodle · Connected' : 'Moodle · Not connected'),
+      label: 'Moodle',
       isOnline: () => Boolean(auth.authenticated),
       title: 'Moodle status — click to connect or manage',
       onClick: () => (auth.authenticated ? api.views.show('moodle') : openConnectSheet()),

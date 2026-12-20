@@ -79,6 +79,11 @@
   gap: 10px;
   margin-top: 8px;
 }
+.moodle-login-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
 .moodle-login-presets {
   display: flex;
   flex-wrap: wrap;

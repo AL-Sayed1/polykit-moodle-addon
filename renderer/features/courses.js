@@ -225,7 +225,7 @@
           ${course.summary ? `<div style="font-size:12px; color:var(--text-secondary); margin-top:4px; line-height:1.45;">${esc(course.summary.slice(0, 260))}${course.summary.length > 260 ? '…' : ''}</div>` : ''}
         </div>
         <div class="wrap-flex" style="gap:6px; align-items:center;">
-          ${window.PolyKitCourseOffline.html(vaultEntry, formatBytes(vaultEntry?.totalBytes || 0))}
+          ${window.PolyKitCourseOffline.html(vaultEntry, formatBytes(vaultEntry?.totalBytes || 0), String(courseId))}
           <button type="button" class="btn btn-sm" id="btn-ws-notebook" title="Open or create this course's PolyNotebook">Course Notebook</button>
           <button type="button" class="btn btn-sm" id="btn-ws-fav">${isFav ? '★ Starred' : '☆ Star'}</button>
           <button type="button" class="btn btn-sm" id="btn-ws-refresh">Refresh</button>

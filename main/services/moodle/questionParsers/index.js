@@ -11,23 +11,14 @@ function registerQuestionParser(rawType, parser) {
   PARSERS.set(String(rawType).toLowerCase(), parser);
 }
 
-// Parsers an addon registered for a Moodle type: they run before PolyKit's own handling of that type.
-const FIRST = new Map();
-function registerFirstQuestionParser(rawType, parser, { addonId = '' } = {}) {
-  if (typeof parser !== 'function') throw new TypeError('registerFirstQuestionParser needs a function');
-  const key = String(rawType).toLowerCase();
-  const prev = FIRST.get(key);
-  if (prev && prev.addonId !== addonId) {
-    throw new Error(`Moodle question parser for "${key}" is already provided${prev.addonId ? ` by "${prev.addonId}"` : ''}`);
-  }
-  FIRST.set(key, { parser, addonId });
-  return () => {
-    if (FIRST.get(key)?.parser === parser) FIRST.delete(key);
-  };
+// A parser another addon registered for a Moodle type (api.study.registerQuestionParser('moodle', …)) runs before
+// this addon's own handling of that type. activate() points the lookup at PolyKit's registry.
+let addonParser = () => null;
+function setAddonParserLookup(lookup) {
+  addonParser = typeof lookup === 'function' ? lookup : () => null;
 }
 function parseWithFirstParser(rawType, ctx) {
-  const entry = FIRST.get(String(rawType || '').toLowerCase());
-  const fn = entry ? entry.parser : null;
+  const fn = addonParser(String(rawType || '').toLowerCase());
   const card = fn ? fn(ctx) || null : null;
   return card && typeof card === 'object' ? { source: { kind: 'moodle_quiz', attemptId: ctx.aid, moodleType: ctx.rawType }, ...card } : null;
 }
@@ -38,4 +29,4 @@ function parseReviewQuestion(rawType, ctx) {
   return parsed || parseGenericQuestion(ctx);
 }
 
-module.exports = { registerQuestionParser, registerFirstQuestionParser, parseWithFirstParser, parseReviewQuestion, parseGenericQuestion };
+module.exports = { registerQuestionParser, setAddonParserLookup, parseWithFirstParser, parseReviewQuestion, parseGenericQuestion };

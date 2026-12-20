@@ -17,13 +17,13 @@
     };
   }
 
-  function html(entry, size) {
+  function html(entry, size, courseKey) {
     const { esc } = global.PolyKitEscape;
     const tip = hint(entry, size);
     const label = entry ? '<span>✓ Kept Offline ▾</span>' : `${ICON}<span>Keep Offline</span>`;
     const extra = entry ? ' aria-haspopup="menu" aria-expanded="false"' : '';
     return '<span class="pk-hint-wrap course-offline-wrap">'
-      + `<button type="button" class="btn btn-sm course-offline-btn ${entry ? 'is-synced' : 'btn-primary'}" id="btn-ws-offline"`
+      + `<button type="button" class="btn btn-sm course-offline-btn ${entry ? 'is-synced' : 'btn-primary'}" id="btn-ws-offline" data-offline-sync="${esc(courseKey)}"`
       + ` aria-describedby="ws-offline-hint"${extra}>${label}</button>`
       + '<span class="toolbar-hover-card" id="ws-offline-hint" role="tooltip">'
       + `<span class="toolbar-hover-head"><span class="toolbar-hover-title">${esc(tip.title)}</span><kbd class="kbd">${esc(tip.shortcut)}</kbd></span>`
@@ -32,16 +32,15 @@
       + '</span></span>';
   }
 
-  // sync() resolves to false when it failed, and the button is put back as it was.
+  // PolyKit fills the button as the files arrive (data-offline-sync). It is only held here until sync() ends.
   function wire(button, { entry, sync, openFolder, searchFiles, remove }) {
     if (!button) return;
     const run = async () => {
-      const before = button.innerHTML;
       button.disabled = true;
-      button.textContent = 'Syncing…';
-      if (!(await sync())) {
+      try {
+        await sync();
+      } finally {
         button.disabled = false;
-        button.innerHTML = before;
       }
     };
     button.addEventListener('click', () => {

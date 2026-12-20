@@ -2834,8 +2834,15 @@ class MoodleClient {
     const quizzes = await this.getQuizzes([cid], forceRefresh);
     const out = [];
     for (const qz of quizzes || []) {
-      const att = await this.getQuizAttempts(qz.id, forceRefresh).catch(() => ({ attempts: [], best_grade: null }));
+      let att = { attempts: [], best_grade: null };
+      let error = '';
+      try {
+        att = await this.getQuizAttempts(qz.id, forceRefresh);
+      } catch (err) {
+        error = String(err?.message || err);
+      }
       out.push({
+        ...(error ? { error } : {}),
         quiz_id: qz.id,
         name: qz.name,
         course_id: qz.course_id || cid,
