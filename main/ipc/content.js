@@ -4,9 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 function register(ctx) {
-  const { app, ipcMain, dialog, shell, offlineVault, downloadManager, moodleClient, getMainWindow, confinement: injectedConfinement } = ctx;
+  const { app, ipcMain, dialog, shell, offlineVault, downloadManager, downloads, moodleClient, getMainWindow, confinement: injectedConfinement } = ctx;
   const confinement = injectedConfinement || {
-    toAssetUrl: (p) => `file://${encodeURI(String(p || '').replace(/\\/g, '/'))}`,
+    toAssetUrl: (p) => (downloads?.toAssetUrl ? downloads.toAssetUrl(p) : null),
     isPathInsideAllowedRoots: () => true,
   };
 
@@ -34,7 +34,21 @@ function register(ctx) {
   ipcMain.handle('moodle:downloadFile', async (_, fileUrl, filename) => {
     try {
       const safeName = path.basename(filename || 'download');
-      const { canceled, filePath } = await dialog.showSaveDialog(getMainWindow(), {
+      if (downloads?.available?.() && typeof downloads.saveWithDialog === 'function') {
+        const res = await downloads.saveWithDialog({
+          sourceId: 'moodle',
+          fileUrl,
+          defaultFilename: safeName,
+        });
+        if (res?.success && res.filePath) {
+          try { shell?.showItemInFolder?.(res.filePath); } catch {}
+        }
+        return res;
+      }
+      if (!dialog?.showSaveDialog || !downloadManager) {
+        return { success: false, message: 'Download service is unavailable.' };
+      }
+      const { canceled, filePath } = await dialog.showSaveDialog(getMainWindow?.(), {
         title: 'Save Moodle File',
         defaultPath: path.join(app.getPath('downloads'), safeName),
       });
@@ -44,7 +58,7 @@ function register(ctx) {
         { fileurl: fileUrl, filename: safeName, destPath: filePath },
         { skipExisting: false }
       );
-      shell.showItemInFolder(filePath);
+      try { shell?.showItemInFolder?.(filePath); } catch {}
       return { success: true, filePath };
     } catch (err) {
       return { success: false, message: err.message };
@@ -68,34 +82,49 @@ function register(ctx) {
   ipcMain.handle('moodle:previewFile', async (_, { fileUrl, filename = 'document', mimetype = '' } = {}) => {
     try {
       if (!fileUrl) return { success: false, message: 'No file URL provided.' };
-      const previewDir = path.join(app.getPath('userData'), 'preview_cache');
-      fs.mkdirSync(previewDir, { recursive: true });
       const base = path.basename(String(filename || 'document')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
-      const hash = crypto.createHash('sha1').update(String(fileUrl)).digest('hex').slice(0, 12);
-      let localPath = path.join(previewDir, `${hash}_${base}`);
+      let localPath = '';
+      let previewUrl = null;
 
-      // Reuse offline_vault or read_cache if already downloaded locally
-      const vaultHit = offlineVault.findLocalFile({ fileurl: fileUrl, filename: base });
-      if (vaultHit && vaultHit.localPath) {
-        localPath = vaultHit.localPath;
+      if (downloads?.available?.() && typeof downloads.fetchToCache === 'function') {
+        const cached = await downloads.fetchToCache({
+          sourceId: 'moodle',
+          fileUrl,
+          filename: base,
+          stallTimeoutMs: 45000,
+        });
+        localPath = cached?.localPath || '';
+        previewUrl = cached?.assetUrl || (localPath ? confinement.toAssetUrl(localPath) : null);
       } else {
-        const cacheHit = downloadManager.resolveCachedFile({ fileurl: fileUrl, filename: base });
-        if (cacheHit && cacheHit.localPath) {
-          localPath = cacheHit.localPath;
+        const previewDir = path.join(app.getPath('userData'), 'preview_cache');
+        fs.mkdirSync(previewDir, { recursive: true });
+        const hash = crypto.createHash('sha1').update(String(fileUrl)).digest('hex').slice(0, 12);
+        localPath = path.join(previewDir, `${hash}_${base}`);
+
+        const vaultHit = offlineVault?.findLocalFile?.({ fileurl: fileUrl, filename: base });
+        if (vaultHit && vaultHit.localPath) {
+          localPath = vaultHit.localPath;
         } else {
-          let existsAndNonEmpty = false;
-          try {
-            const st = fs.statSync(localPath);
-            existsAndNonEmpty = st.isFile() && st.size > 0;
-          } catch {
-            existsAndNonEmpty = false;
-          }
-          if (!existsAndNonEmpty) {
-            await downloadManager.downloadToPath(moodleClient, fileUrl, localPath, { stallTimeoutMs: 45000 });
+          const cacheHit = downloadManager?.resolveCachedFile?.({ fileurl: fileUrl, filename: base });
+          if (cacheHit && cacheHit.localPath) {
+            localPath = cacheHit.localPath;
+          } else {
+            let existsAndNonEmpty = false;
+            try {
+              const st = fs.statSync(localPath);
+              existsAndNonEmpty = st.isFile() && st.size > 0;
+            } catch {
+              existsAndNonEmpty = false;
+            }
+            if (!existsAndNonEmpty) {
+              await downloadManager.downloadToPath(moodleClient, fileUrl, localPath, { stallTimeoutMs: 45000 });
+            }
           }
         }
+        previewUrl = confinement.toAssetUrl(localPath);
       }
 
+      if (!localPath) return { success: false, message: 'Could not cache file for preview.' };
       const st = fs.statSync(localPath);
       const ext = path.extname(base).toLowerCase();
       const textExts = new Set(['.txt', '.md', '.csv', '.json', '.js', '.ts', '.py', '.java', '.c', '.cpp', '.h', '.css', '.html', '.xml', '.sql', '.log', '.ics', '.yml', '.yaml']);
@@ -110,7 +139,7 @@ function register(ctx) {
       return {
         success: true,
         localPath,
-        previewUrl: confinement.toAssetUrl(localPath),
+        previewUrl,
         filename: base,
         ext,
         mimetype: mimetype || '',

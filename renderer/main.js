@@ -1,5 +1,6 @@
 // Official Moodle LMS addon renderer entry for PolyKit 4.0+.
-// Registers exclusively through PolyKit's general-purpose LMS extension points.
+// Wires the complete v3.1.0 Moodle Hub UI, all 11 feature modules, and 4 modals
+// strictly through PolyKit's general-purpose addon APIs (zero core coupling).
 (function attachMoodleAddon(pkRoot) {
   'use strict';
 
@@ -7,59 +8,234 @@
   const PULL_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>';
   const TABS = ['courses', 'assignments', 'quizzes', 'grades', 'announcements', 'inbox'];
 
+  const esc = (s) => (pkRoot.PolyKitEscape?.esc ? pkRoot.PolyKitEscape.esc(s) : String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const safeText = (s, fb = '') => { const v = String(s ?? '').trim(); return v || fb; };
+  const formatBytes = (bytes) => {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    const idx = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+    return `${(n / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+  };
+  const formatEpoch = (sec) => {
+    const n = Number(sec || 0);
+    if (!n) return '';
+    return new Date(n * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  };
+  const COURSE_PALETTE = [
+    'var(--course-c0, #e09132)', 'var(--course-c1, #58b2ba)', 'var(--course-c2, #6f9ceb)',
+    'var(--course-c3, #9c88ff)', 'var(--course-c4, #e17055)', 'var(--course-c5, #47b881)',
+    'var(--course-c6, #d978a6)', 'var(--course-c7, #c2a04f)',
+  ];
+  const courseColor = (key) => {
+    const s = String(key || 'course');
+    let h = 0;
+    for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return COURSE_PALETTE[h % COURSE_PALETTE.length];
+  };
+  const instructorInitials = (name) => {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return '?';
+    return (parts.length >= 2 ? parts[0][0] + parts[parts.length - 1][0] : parts[0].slice(0, 2)).toUpperCase();
+  };
+  const humanStatusLabel = (a) => {
+    const st = a?.submission_status?.status || a?.status || '';
+    if (st === 'submitted') return 'Submitted';
+    if (st === 'draft') return 'Draft';
+    if (a?.is_overdue) return 'Overdue';
+    return 'Not Submitted';
+  };
+  const statusPill = (a) => {
+    const label = humanStatusLabel(a);
+    const cls = label === 'Submitted' ? 'pill-submitted' : label === 'Draft' ? 'pill-draft' : label === 'Overdue' ? 'pill-overdue' : 'pill-upcoming';
+    return `<span class="pill ${cls}">${esc(label)}</span>`;
+  };
+  const copyText = async (text) => {
+    try { await pkRoot.navigator?.clipboard?.writeText?.(String(text || '')); return true; } catch { return false; }
+  };
+
   pkRoot.PolyKitAddons.register('moodle', async (api) => {
+    const doc = pkRoot.document;
+    const $ = (id) => doc?.getElementById(id) || null;
     const loginProviders = [];
     let auth = { authenticated: false, baseUrl: '', userInfo: null };
-    let cache = { courses: [], assignments: [], assessments: [], grades: [], announcements: [], updates: [], teachers: [] };
-    let activeTab = 'courses';
+    let cache = { courses: [], assignments: [], assessments: [], grades: [], announcements: [], updates: [], materials: [], teachers: [] };
+    let webLinkEl = null;
 
     const statusRes = await api.invoke('status').catch(() => null);
     if (statusRes?.success) auth = statusRes;
     const cachedRes = await api.invoke('cached').catch(() => null);
     if (cachedRes?.success && cachedRes.data) cache = { ...cache, ...cachedRes.data };
 
-    const openConnectSheet = () =>
-      api.ui.sheet({
-        title: 'Connect Moodle',
-        text: 'Enter your Moodle site address and sign in with your username/password or a security token.',
-        html: `
-          <form class="moodle-login-form" id="pk-moodle-login-form">
-            <input class="input" name="baseUrl" type="url" placeholder="https://moodle.youruniversity.edu" value="${String(auth.baseUrl || '').replace(/"/g, '&quot;')}" required />
-            <input class="input" name="username" type="text" placeholder="Username" />
-            <input class="input" name="password" type="password" placeholder="Password" />
-            <input class="input" name="token" type="password" placeholder="Or Moodle security token" />
-          </form>`,
-        buttons: [
-          { label: 'Cancel', value: null },
-          {
-            label: 'Connect',
-            primary: true,
-            value: async () => {
-              const form = pkRoot.document?.getElementById('pk-moodle-login-form');
-              if (!form) return null;
-              const fd = new FormData(form);
-              const res = await api.invoke('saveLogin', {
-                baseUrl: fd.get('baseUrl'),
-                username: fd.get('username'),
-                password: fd.get('password'),
-                token: fd.get('token'),
-              });
-              if (!res?.success) {
-                api.toast(res?.message || 'Could not connect to Moodle.');
-                return undefined;
-              }
-              auth = { authenticated: true, baseUrl: res.baseUrl, userInfo: res.userInfo };
-              api.status.refresh();
-              api.render();
-              api.toast('Connected to Moodle.');
-              await api.invoke('sync');
-              return true;
-            },
-          },
-        ],
-      });
+    const updateWebLink = () => {
+      if (webLinkEl) { webLinkEl.remove(); webLinkEl = null; }
+      if (auth.authenticated && auth.baseUrl) {
+        try {
+          webLinkEl = api.links.add({
+            label: 'Moodle Web',
+            url: auth.baseUrl,
+            title: `Open ${auth.baseUrl} in your browser`,
+          });
+        } catch {}
+      }
+    };
+    updateWebLink();
 
-    // Shared Coursework Hub view with extension capability for campus addons.
+    const state = {
+      view: 'moodle',
+      moodleAuth: Boolean(auth.authenticated),
+      moodleUrl: auth.baseUrl || '',
+      user: auth.userInfo || null,
+      moodleTab: 'courses',
+      courses: Array.isArray(cache.courses) ? cache.courses : [],
+      allCourses: Array.isArray(cache.courses) ? cache.courses : [],
+      assignments: Array.isArray(cache.assignments) ? cache.assignments : [],
+      quizzes: Array.isArray(cache.assessments) ? cache.assessments : [],
+      grades: Array.isArray(cache.grades) ? cache.grades : [],
+      announcements: Array.isArray(cache.announcements) ? cache.announcements : [],
+      selectedCourseId: null,
+      selectedAssignId: null,
+      selectedQuizId: null,
+      selectedGradesCourseId: null,
+      selectedConversationId: null,
+      activeCourseContext: null,
+      pendingSubmitAssignId: null,
+      pendingCourseForumId: 0,
+      pendingCourseForumCmid: 0,
+      inboxMode: 'messages',
+      inboxSearch: '',
+      stale: new Set(),
+      stagedFilesByAssign: new Map(),
+      onlineTextByAssign: new Map(),
+      courseSectionHtmlCache: new Map(),
+      courseWorkspaceTabById: new Map(),
+      favouriteCourseIds: new Set(),
+      pinnedIds: [],
+      todos: [],
+      studyDecks: [],
+      studyNeedsRefresh: false,
+      settings: {},
+      vaultStatus: null,
+      courseTeachersByCourseId: {},
+      notifications: { notifications: [], conversations: [] },
+      dashboard: null,
+    };
+
+    const syncStateFromAuthAndCache = () => {
+      state.moodleAuth = Boolean(auth.authenticated);
+      state.moodleUrl = auth.baseUrl || '';
+      state.user = auth.userInfo || null;
+      state.courses = Array.isArray(cache.courses) ? cache.courses : [];
+      state.allCourses = state.courses;
+      state.assignments = Array.isArray(cache.assignments) ? cache.assignments : [];
+      state.quizzes = Array.isArray(cache.assessments) ? cache.assessments : [];
+      state.grades = Array.isArray(cache.grades) ? cache.grades : [];
+      state.announcements = Array.isArray(cache.announcements) ? cache.announcements : [];
+    };
+
+    // Hydrate OfflineVault status for Keep Offline buttons.
+    if (pkRoot.polykit?.vault?.status) {
+      pkRoot.polykit.vault.status().then((vs) => {
+        if (vs?.success) state.vaultStatus = vs;
+      }).catch(() => {});
+    }
+
+    // Build proxy polykit.moodle.* adapter backed by addon IPC.
+    const moodleInvokeAdapter = new Proxy({
+      getPathForFile: (file) => (pkRoot.polykit?.files?.getPathForFile ? pkRoot.polykit.files.getPathForFile(file) : (file?.path || '')),
+    }, {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (typeof prop !== 'string') return undefined;
+        return (...args) => api.invoke(prop, ...args);
+      },
+    });
+    const polykitAdapter = Object.assign({}, pkRoot.polykit || {}, { moodle: moodleInvokeAdapter });
+
+    // Expose connect sheet (reading campus presets from lms.loginProviders!).
+    const openConnectSheet = (preset = null) => {
+      const effectivePreset = preset || (!auth.baseUrl ? loginProviders.find((p) => p.default) || null : null);
+      const presetsHtml = loginProviders.length
+        ? `<div class="moodle-login-presets">${loginProviders.map((p, idx) => `<button type="button" class="btn btn-sm${(effectivePreset?.id === p.id) ? ' btn-primary' : ''}" data-moodle-preset="${idx}">${esc(p.label || p.id)}</button>`).join('')}</div>`
+        : '';
+      const activeUrl = effectivePreset?.url || auth.baseUrl || '';
+      const lockUrl = Boolean(effectivePreset?.lockUrl && effectivePreset?.url);
+      let sheetRef = null;
+      const runOpen = async () => {
+        const res = await api.ui.sheet({
+          title: effectivePreset?.label ? `Connect ${effectivePreset.label}` : 'Connect Moodle',
+          text: effectivePreset?.description || 'Enter your Moodle site address and sign in with your username/password or a security token.',
+          html: `
+            ${presetsHtml}
+            <form class="moodle-login-form" id="pk-moodle-login-form">
+              <input class="input" name="baseUrl" type="url" placeholder="https://moodle.youruniversity.edu" value="${esc(activeUrl)}" ${lockUrl ? 'readonly' : ''} required />
+              <input class="input" name="username" type="text" placeholder="Username" autocomplete="username" />
+              <input class="input" name="password" type="password" placeholder="Password" autocomplete="current-password" />
+              <input class="input" name="token" type="password" placeholder="Or Moodle security token (for SSO sites)" autocomplete="off" />
+            </form>`,
+          buttons: [
+            { label: 'Cancel', value: null },
+            {
+              label: 'Connect',
+              primary: true,
+              value: async () => {
+                const form = $('pk-moodle-login-form');
+                if (!form) return null;
+                const fd = new FormData(form);
+                const loginRes = await api.invoke('saveLogin', {
+                  baseUrl: String(fd.get('baseUrl') || '').trim(),
+                  username: String(fd.get('username') || '').trim(),
+                  password: String(fd.get('password') || ''),
+                  token: String(fd.get('token') || '').trim(),
+                });
+                if (!loginRes?.success) {
+                  api.toast(loginRes?.message || 'Could not connect to Moodle.');
+                  return undefined;
+                }
+                auth = { authenticated: true, baseUrl: loginRes.baseUrl, userInfo: loginRes.userInfo };
+                syncStateFromAuthAndCache();
+                updateWebLink();
+                api.status.refresh();
+                api.render();
+                updateAuthGate();
+                api.toast('Connected to Moodle.');
+                const synced = await api.invoke('sync', { force: true }).catch(() => null);
+                if (synced?.success && synced.data) {
+                  cache = { ...cache, ...synced.data };
+                  syncStateFromAuthAndCache();
+                  api.render();
+                  features.moodleLayout?.switchMoodleTab(state.moodleTab || 'courses');
+                }
+                return true;
+              },
+            },
+          ],
+        });
+        return sheetRef || res;
+      };
+      // Wire preset buttons right after sheet mounts in DOM.
+      setTimeout(() => {
+        doc?.querySelectorAll('[data-moodle-preset]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const p = loginProviders[Number(btn.dataset.moodlePreset)];
+            if (!p) return;
+            doc?.querySelectorAll('[data-moodle-preset]').forEach((b) => b.classList.toggle('btn-primary', b === btn));
+            const form = $('pk-moodle-login-form');
+            if (form && p.url) {
+              const urlInput = form.querySelector('input[name="baseUrl"]');
+              if (urlInput) {
+                urlInput.value = p.url;
+                urlInput.readOnly = Boolean(p.lockUrl);
+              }
+            }
+          });
+        });
+      }, 30);
+      return runOpen();
+    };
+
+    // Mount exact v3.1.0 Moodle Hub inner markup and 4 modals.
+    const markup = pkRoot.__PolyKitMoodleMarkup || { hubHtml: '<div class="moodle-subbar"></div>', modalsHtml: '' };
     const hubSection = api.views.add({
       id: 'moodle',
       title: 'Moodle Hub',
@@ -69,36 +245,210 @@
       role: 'coursework-hub',
       icon: HUB_ICON,
       spotlight: TABS.map((t) => ({ label: `Moodle ${t[0].toUpperCase()}${t.slice(1)}` })),
-      html: `
-        <div class="moodle-hub-shell">
-          <div class="moodle-subbar">
-            ${TABS.map((t) => `<button type="button" class="moodle-tab-btn${t === 'courses' ? ' active' : ''}" data-moodle-tab="${t}">${t[0].toUpperCase()}${t.slice(1)}</button>`).join('')}
-          </div>
-          <div class="moodle-tab-body" id="pk-moodle-hub-body"></div>
-        </div>`,
+      html: markup.hubHtml,
       onShow: () => {
-        const body = hubSection.querySelector('#pk-moodle-hub-body');
-        if (!body) return;
-        if (!auth.authenticated) {
-          body.innerHTML = `<div class="card moodle-empty"><h3>Connect your Moodle site</h3><p>Sign in to view courses, assignments, grades, quizzes, and offline materials.</p><button type="button" class="btn btn-primary" data-connect-moodle>Connect Moodle</button></div>`;
-          body.querySelector('[data-connect-moodle]')?.addEventListener('click', openConnectSheet);
-          return;
+        updateAuthGate();
+        if (auth.authenticated) {
+          features.moodleLayout?.switchMoodleTab(state.moodleTab || 'courses');
         }
-        body.innerHTML = `<div class="card"><div class="section-heading">${activeTab[0].toUpperCase()}${activeTab.slice(1)}</div><p class="pk-muted-text">${cache.courses.length} course(s) synced.</p></div>`;
+      },
+      onHide: () => {
+        features.moodleLayout?.moodleViewHidden?.();
       },
     });
 
-    const showTab = (tab) => {
-      activeTab = TABS.includes(tab) ? tab : 'courses';
-      api.views.show('moodle');
+    // Inject the 4 Moodle modal sheets directly into document.body (outside #view-moodle).
+    const MODAL_IDS = ['submit-confirm-sheet', 'doc-preview-sheet', 'message-user-sheet', 'quiz-bank-picker-sheet'];
+    if (doc?.body && markup.modalsHtml) {
+      for (const mid of MODAL_IDS) doc.getElementById(mid)?.remove();
+      const holder = doc.createElement('div');
+      holder.innerHTML = markup.modalsHtml;
+      for (const child of [...holder.children]) {
+        doc.body.appendChild(child);
+      }
+    }
+
+    // Build Moodle-private feature context and instantiate all 11 v3.1.0 modules.
+    const features = {};
+    const moodleApi = {
+      polykit: polykitAdapter,
+      $,
+      state,
+      esc,
+      safeText,
+      formatBytes,
+      formatEpoch,
+      courseColor,
+      instructorInitials,
+      humanStatusLabel,
+      statusPill,
+      copyText,
+      toast: (msg) => api.toast(String(msg ?? '')),
+      switchView: (view) => api.views.show(view),
+      renderDashboard: () => api.render(),
+      renderDashboardTodos: () => api.render(),
+      renderDeskCompanionCard: () => api.render(),
+      updateTasksBadge: () => {},
+      wireDynamicTriggers: () => {},
+      openSpotlight: (q) => pkRoot.PolyKitFeatures?.get?.('spotlight')?.openSpotlight?.(q),
+      loadStudyHub: () => api.views.show('study'),
+      loadTasksState: () => Promise.resolve(),
+      loadCourseTeachers: async (courseId) => {
+        const res = await api.invoke('courseParticipants', courseId, false).catch(() => null);
+        if (res?.success && Array.isArray(res.participants)) {
+          state.courseTeachersByCourseId[courseId] = res.participants.filter((p) =>
+            (p.roles || []).some((r) => /teacher|lecturer|professor|instructor|tutor|manager/i.test(String(r.shortname || r.name || '')))
+          );
+        }
+        return state.courseTeachersByCourseId[courseId] || [];
+      },
+      resolveCourseInstructors: (courseId) => state.courseTeachersByCourseId[courseId] || [],
+      isPinned: (id) => state.pinnedIds.includes(Number(id)),
+      togglePinAssignment: async (id) => {
+        const r = await pkRoot.polykit?.tasks?.togglePin?.(Number(id));
+        if (r?.success) state.pinnedIds = r.pinnedAssignmentIds || [];
+        return r;
+      },
+      loadMoodleDashboard: async () => {
+        const r = await api.invoke('dashboard', false).catch(() => null);
+        if (r?.success) state.dashboard = r.dashboard || r;
+      },
+      wireSplitSidebar: (opts) => api.ui.wireSplitSidebar(opts),
     };
 
-    // Expose generic capabilities for campus addons (e.g. polykit-polytechnic-addon).
+    const moodleCtx = { api: moodleApi, polykit: polykitAdapter, $, state, features };
+    const featureOrder = [
+      'moodleLayout',
+      'moodleContent',
+      'moodleActivities',
+      'moodleCourses',
+      'moodleAssignments',
+      'moodleQuizzes',
+      'moodleGrades',
+      'moodleAnnouncements',
+      'moodleInbox',
+      'studyQuizImport',
+    ];
+    for (const name of featureOrder) {
+      if (pkRoot.PolyKitFeatures?.has?.(name)) {
+        try {
+          const inst = pkRoot.PolyKitFeatures.create(name, moodleCtx);
+          features[name] = inst || {};
+          if (inst && typeof inst === 'object') {
+            for (const [k, v] of Object.entries(inst)) {
+              if (typeof v === 'function' && !(k in moodleApi)) moodleApi[k] = v;
+            }
+          }
+        } catch (err) {
+          console.error(`[moodle-addon] failed to init ${name}:`, err);
+        }
+      }
+    }
+
+    function updateAuthGate() {
+      const subbar = $('moodle-subbar');
+      const gate = $('moodle-disconnected-pane');
+      const gateBtn = $('btn-moodle-pane-login');
+      const isAuth = Boolean(auth.authenticated);
+      if (subbar) subbar.classList.toggle('hidden', !isAuth);
+      if (gate) gate.classList.toggle('hidden', isAuth);
+      if (gateBtn && gateBtn.dataset.moodleBound !== '1') {
+        gateBtn.dataset.moodleBound = '1';
+        gateBtn.addEventListener('click', () => openConnectSheet());
+      }
+      if (!isAuth) {
+        TABS.forEach((t) => $(`mtab-${t}`)?.classList.add('hidden'));
+      }
+    }
+
+    // Bind Moodle subbar buttons (Refresh + Open in Browser).
+    const btnMoodleOpenWeb = $('btn-moodle-open-web');
+    if (btnMoodleOpenWeb) {
+      btnMoodleOpenWeb.addEventListener('click', () => {
+        if (auth.baseUrl) pkRoot.polykit?.window?.openExternal?.(auth.baseUrl);
+      });
+    }
+    const btnMoodleRefresh = $('btn-moodle-refresh');
+    if (btnMoodleRefresh) {
+      btnMoodleRefresh.addEventListener('click', async () => {
+        if (!auth.authenticated) return openConnectSheet();
+        btnMoodleRefresh.disabled = true;
+        try {
+          const res = await api.invoke('sync', { force: true });
+          if (res?.success && res.data) {
+            cache = { ...cache, ...res.data };
+            syncStateFromAuthAndCache();
+            api.render();
+            features.moodleLayout?.switchMoodleTab(state.moodleTab || 'courses');
+            api.toast('Moodle refreshed.');
+          } else {
+            api.toast(res?.message || 'Refresh failed.');
+          }
+        } finally {
+          btnMoodleRefresh.disabled = false;
+        }
+      });
+    }
+
+    // Keep OfflineVault updates live inside Moodle course workspaces.
+    if (pkRoot.polykit?.vault?.onUpdated) {
+      pkRoot.polykit.vault.onUpdated((payload) => {
+        if (payload?.status) {
+          state.vaultStatus = payload.status;
+          if (state.view === 'moodle' && state.moodleTab === 'courses' && state.selectedCourseId) {
+            features.moodleCourses?.loadCourseMaterials?.(state.selectedCourseId, null, false);
+          }
+        }
+      });
+    }
+
+    const showTab = (tab) => {
+      state.moodleTab = TABS.includes(tab) ? tab : 'courses';
+      api.views.show('moodle');
+      updateAuthGate();
+      if (auth.authenticated) {
+        features.moodleLayout?.switchMoodleTab(state.moodleTab);
+      }
+    };
+
+    const openItem = (item = {}) => {
+      const kind = String(item.kind || '');
+      if (kind === 'assignments') {
+        showTab('assignments');
+        if (item.id && features.moodleAssignments?.selectAssignment) {
+          Promise.resolve(features.moodleAssignments.loadAssignments?.(false)).then(() => {
+            features.moodleAssignments.selectAssignment(Number(item.id));
+          });
+        }
+      } else if (kind === 'assessments' || kind === 'quizzes') {
+        showTab('quizzes');
+      } else if (kind === 'announcements') {
+        showTab('announcements');
+      } else if (kind === 'grades') {
+        showTab('grades');
+      } else if (kind === 'messages' || kind === 'inbox') {
+        showTab('inbox');
+      } else {
+        showTab('courses');
+        const cid = item.courseId || item.id;
+        if (cid && features.moodleCourses?.loadCourseMaterials) {
+          features.moodleCourses.loadCourseMaterials(Number(String(cid).replace(/^moodle:/, '')), item.moduleName || null, false);
+        }
+      }
+    };
+
+    // Shared Coursework Hub capability (coexists cleanly with Canvas via multi-provider capabilities).
     api.capabilities.provide('coursework-hub', {
       id: 'moodle',
+      isConnected: () => Boolean(auth.authenticated),
       showTab,
-      openConnect: openConnectSheet,
+      openItem,
+      openConnect: () => openConnectSheet(),
+      openDocPreview: (opts) => features.moodleContent?.openDocPreview?.(opts),
+      refreshAssignments: (force) => features.moodleAssignments?.loadAssignments?.(Boolean(force)),
+      refreshView: () => features.moodleLayout?.switchMoodleTab?.(state.moodleTab || 'courses'),
     });
+
     api.capabilities.provide('lms.loginProviders', {
       register(provider) {
         if (!provider?.id) return () => {};
@@ -117,17 +467,22 @@
       label: 'Moodle',
       capabilities: ['courses', 'assignments', 'assessments', 'grades', 'announcements', 'updates', 'teachers', 'materials', 'messages', 'quizzes'],
       getData: (kind) => (Array.isArray(cache[kind]) ? cache[kind] : []),
-      openItem: () => showTab('courses'),
+      openItem,
     });
 
-    // Account card in Settings -> Accounts + sidebar connection chip.
+    // Account card in Settings -> Accounts + unified sidebar Account card profile.
     api.accounts.register({
       id: 'moodle',
       label: 'Moodle',
       description: 'Connect any Moodle site with mobile web services enabled.',
       isConnected: () => Boolean(auth.authenticated),
       statusLabel: () => (auth.authenticated ? 'Connected' : 'Not connected'),
-      openConnect: openConnectSheet,
+      getUser: () => (auth.authenticated && auth.userInfo ? {
+        fullname: auth.userInfo.fullname || auth.userInfo.username || '',
+        username: auth.userInfo.username || '',
+        avatarUrl: auth.userInfo.userpictureurl || '',
+      } : null),
+      openConnect: () => openConnectSheet(),
       signOut: async () => {
         await api.invoke('logout');
       },
@@ -141,15 +496,71 @@
       onClick: () => (auth.authenticated ? api.views.show('moodle') : openConnectSheet()),
     });
 
-    // Study Hub action slots — restores "Pull Quiz" cleanly without core hardcoding!
+    // Calendar layer for Moodle assignment deadlines & quiz close dates.
+    if (api.calendar?.addLayer) {
+      api.calendar.addLayer({
+        id: 'moodle-deadlines',
+        label: 'Moodle',
+        color: 'var(--course-c0, #e09132)',
+        items: (start, end) => {
+          if (!auth.authenticated) return [];
+          const out = [];
+          const startMs = new Date(start).getTime();
+          const endMs = new Date(end).getTime();
+          for (const a of cache.assignments || []) {
+            const ts = Number(a.duedate || a.dueAt || 0);
+            if (!ts) continue;
+            const ms = ts * 1000;
+            if (ms < startMs || ms > endMs) continue;
+            const dt = new Date(ms);
+            const hh = String(dt.getHours()).padStart(2, '0');
+            const mm = String(dt.getMinutes()).padStart(2, '0');
+            out.push({
+              dateKey: `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`,
+              sortTime: `${hh}:${mm}`,
+              timeLabel: `Due ${hh}:${mm}`,
+              title: a.name || a.title || 'Assignment',
+              sub: `Moodle · ${a.course_shortname || a.courseCode || 'Assignment'}`,
+              color: 'var(--course-c0, #e09132)',
+              completed: a.submission_status?.status === 'submitted' || a.status === 'submitted',
+              onClick: () => openItem({ kind: 'assignments', id: a.id }),
+            });
+          }
+          for (const q of cache.assessments || []) {
+            const ts = Number(q.timeclose || q.closeAt || q.timeopen || q.openAt || 0);
+            if (!ts) continue;
+            const ms = ts * 1000;
+            if (ms < startMs || ms > endMs) continue;
+            const dt = new Date(ms);
+            const hh = String(dt.getHours()).padStart(2, '0');
+            const mm = String(dt.getMinutes()).padStart(2, '0');
+            out.push({
+              dateKey: `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`,
+              sortTime: `${hh}:${mm}`,
+              timeLabel: `Quiz ${hh}:${mm}`,
+              title: q.name || q.title || 'Quiz',
+              sub: `Moodle · ${q.course_shortname || q.courseCode || 'Quiz'}`,
+              color: 'var(--course-c0, #e09132)',
+              onClick: () => openItem({ kind: 'quizzes', id: q.id }),
+            });
+          }
+          return out;
+        },
+      });
+    }
+
+    // Study Hub action slots (clearly labelled Moodle so Canvas + Moodle coexist unambiguously).
     const openQuizImporter = () => {
       if (!auth.authenticated) {
         api.toast('Connect Moodle first to import quizzes.');
         return openConnectSheet();
       }
+      if (features.studyQuizImport?.openQuizBankPicker) {
+        return features.studyQuizImport.openQuizBankPicker();
+      }
       return api.ui.sheet({
         title: 'Pull Moodle Quizzes',
-        text: 'Select a course and quiz attempts to import into Study Hub.',
+        text: 'Sync Moodle courses first to import quiz attempts into Study Hub.',
         buttons: [{ label: 'Close', value: null, primary: true }],
       });
     };
@@ -162,9 +573,9 @@
     });
 
     for (const [surface, id, label, order] of [
-      ['study.sidebar.create', 'pull-quiz', 'Pull Quiz', 20],
-      ['study.ribbon.study', 'pull-quizzes', 'Pull Quizzes', 30],
-      ['study.overview.empty', 'pull-quiz-empty', 'Pull Quiz', 20],
+      ['study.sidebar.create', 'pull-quiz', 'Moodle Quiz', 20],
+      ['study.ribbon.study', 'pull-quizzes', 'Moodle Quizzes', 30],
+      ['study.overview.empty', 'pull-quiz-empty', 'Pull Moodle Quiz', 20],
       ['study.decks.empty', 'pull-moodle-quizzes', '+ Pull Moodle Quizzes', 20],
     ]) {
       api.surfaces.addAction({
@@ -178,12 +589,12 @@
       });
     }
 
-    // Named Spotlight scopes & course dictionary for natural-language task/note parsing.
+    // Named Spotlight scopes & course dictionary (real materials search!).
     for (const [id, aliases, label] of [
-      ['assign', ['assignment', 'assignments', 'hw', 'homework'], 'Assignments'],
-      ['quiz', ['quizzes'], 'Quizzes'],
-      ['course', ['courses'], 'Courses'],
-      ['materials', ['material'], 'Course Materials'],
+      ['assign', ['assignment', 'assignments', 'hw', 'homework'], 'Moodle Assignment'],
+      ['quiz', ['quizzes'], 'Moodle Quiz'],
+      ['course', ['courses'], 'Moodle Course'],
+      ['materials', ['material'], 'Moodle Material'],
     ]) {
       api.spotlight.addScope({
         id,
@@ -192,15 +603,30 @@
         description: `Search Moodle ${label.toLowerCase()}.`,
         search: (query) => {
           const q = String(query || '').toLowerCase();
+          if (id === 'materials') {
+            return (cache.materials || [])
+              .filter((m) => {
+                if (!q) return true;
+                const hay = [m.name, m.courseCode, m.section, ...(m.files || []).map((f) => f.filename)].filter(Boolean).join(' ').toLowerCase();
+                return hay.includes(q);
+              })
+              .slice(0, 12)
+              .map((m) => ({
+                label: m.name || (m.files?.[0]?.filename) || 'Material',
+                sub: `Moodle · ${m.courseCode || m.section || 'Course'}`,
+                badge: label,
+                action: () => openItem({ kind: 'courses', courseId: m.courseId, moduleName: m.name }),
+              }));
+          }
           const bucket = id === 'course' ? cache.courses : id === 'quiz' ? cache.assessments : cache.assignments;
           return (bucket || [])
             .filter((item) => !q || String(item.title || item.name || item.fullname || '').toLowerCase().includes(q))
             .slice(0, 12)
             .map((item) => ({
               label: item.title || item.name || item.fullname || 'Untitled',
-              sub: item.courseCode || item.course_shortname || 'Moodle',
+              sub: `Moodle · ${item.courseCode || item.course_shortname || 'Course'}`,
               badge: label,
-              action: () => showTab(id === 'quiz' ? 'quizzes' : id === 'assign' ? 'assignments' : 'courses'),
+              action: () => openItem({ kind: id === 'quiz' ? 'quizzes' : id === 'assign' ? 'assignments' : 'courses', id: item.id }),
             }));
         },
       });
@@ -212,32 +638,55 @@
     // Sync lifecycle hooks.
     api.sync.onHydrate(async () => {
       const res = await api.invoke('cached').catch(() => null);
-      if (res?.success && res.data) cache = { ...cache, ...res.data };
+      if (res?.success && res.data) {
+        cache = { ...cache, ...res.data };
+        syncStateFromAuthAndCache();
+      }
     });
     api.sync.register(async () => {
       if (!auth.authenticated) return;
       const res = await api.invoke('sync').catch(() => null);
-      if (res?.success && res.data) cache = { ...cache, ...res.data };
+      if (res?.success && res.data) {
+        cache = { ...cache, ...res.data };
+        syncStateFromAuthAndCache();
+      }
     });
 
     // Live updates from main module.
     api.on('auth-changed', (next) => {
       auth = next || { authenticated: false, baseUrl: '', userInfo: null };
+      syncStateFromAuthAndCache();
+      updateWebLink();
+      updateAuthGate();
       api.status.refresh();
       api.render();
+      if (auth.authenticated) {
+        features.moodleLayout?.switchMoodleTab(state.moodleTab || 'courses');
+      }
     });
     api.on('coursework-updated', (next) => {
       if (next && typeof next === 'object') {
         cache = { ...cache, ...next };
+        syncStateFromAuthAndCache();
         api.render();
       }
     });
+
+    // Register Moodle Quick Chat widget (migrates saved 'quick-chat' placements via formerIds).
+    if (pkRoot.MoodleQuickChatWidget?.register) {
+      pkRoot.MoodleQuickChatWidget.register({
+        api,
+        getAuth: () => auth,
+        getState: () => state,
+        openConnect: () => openConnectSheet(),
+      });
+    }
 
     // MCP tool cards on AI Integration & MCP page.
     for (const [name, description] of [
       ['polykit_moodle_courses', 'Courses, dashboard, announcements and notifications (read-only)'],
       ['polykit_moodle_assignments', 'Assignments and starter files (read-only)'],
-      ['polykit_moodle_materials', 'List, search, read and download course files (read-only)'],
+      ['polykit_moodle_materials', 'List and search synced course materials and files (read-only)'],
       ['polykit_moodle_assessments', 'Quizzes, attempts and grades (read-only)'],
     ]) {
       api.mcp.addToolCard({ name, description });

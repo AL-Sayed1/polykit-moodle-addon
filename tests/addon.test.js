@@ -195,3 +195,58 @@ test('MoodleClient._rewriteHtmlMediaUrls resolves relative and pluginfile media 
     setHtmlParser(null);
   }
 });
+
+test('MoodleClient surfaces readable errors for HTML login/SSO/404 pages instead of JSON SyntaxError', async () => {
+  const { MoodleClient } = require('../main/services/moodleClient');
+  const client = new MoodleClient();
+  const fakeHtmlRes = {
+    ok: true,
+    status: 200,
+    headers: { get: () => 'text/html; charset=utf-8' },
+    text: async () => '<!DOCTYPE html><html><head><title>Microsoft Sign In</title></head><body>login.microsoftonline.com</body></html>',
+  };
+  const sso = await client._parseJsonResponse(fakeHtmlRes, 'Moodle login endpoint');
+  assert.equal(sso.data, null);
+  assert.match(sso.htmlError, /SSO|Token Login/i);
+  assert.doesNotMatch(sso.htmlError, /Unexpected token/i);
+
+  const notFoundRes = {
+    ok: false,
+    status: 404,
+    headers: { get: () => 'text/html' },
+    text: async () => '<!DOCTYPE html><html><head><title>404 Not Found</title></head></html>',
+  };
+  const nf = await client._parseJsonResponse(notFoundRes, 'Moodle login endpoint');
+  assert.equal(nf.data, null);
+  assert.match(nf.htmlError, /not found|\/moodle/i);
+});
+
+test('renderer CSS files are strictly scoped under #view-moodle or Moodle modal IDs', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'addon.json'), 'utf8'));
+  assert.equal(manifest.renderer.styles.some((s) => s.includes('18-v202')), false, 'duplicate core study CSS must not load');
+  for (const rel of manifest.renderer.styles) {
+    const css = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+    assert.equal(/^\.split-list\b|^\.master-item\b|^\.vault-dir-box\b/m.test(css), false, `unscoped core selector leaked in ${rel}`);
+  }
+});
+
+test('MoodleQuickChatWidget migrates legacy quick-chat id via formerIds and stays shelf-only', () => {
+  require('../renderer/features/quickChatWidget');
+  const registered = [];
+  globalThis.MoodleQuickChatWidget.register({
+    api: {
+      widgets: { register: (spec, opts) => registered.push({ spec, opts }) },
+      invoke: async () => ({ success: true, data: {} }),
+      toast() {},
+    },
+    getAuth: () => ({ authenticated: false }),
+    getState: () => ({ notifications: { conversations: [] } }),
+    openConnect() {},
+  });
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].spec.id, 'moodle-quick-chat');
+  assert.equal(Boolean(registered[0].spec.multiple), false, 'must be single instance so formerIds migrates saved cards');
+  assert.deepEqual(registered[0].opts.formerIds, ['quick-chat']);
+  assert.equal(registered[0].opts.autoAdd, false);
+  delete globalThis.MoodleQuickChatWidget;
+});

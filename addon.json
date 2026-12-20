@@ -1,7 +1,7 @@
 {
   "id": "moodle",
   "name": "Moodle",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Connect PolyKit to any Moodle site: courses, offline files, assignments with guarded submission, quizzes, grades, forums, messages, Study Hub quiz import, and read-only AI tools.",
   "author": "AL-Sayed1",
   "homepage": "https://github.com/AL-Sayed1/polykit-moodle-addon",
@@ -11,12 +11,24 @@
   "mcp": "mcp/index.js",
   "renderer": {
     "scripts": [
+      "renderer/markup.js",
+      "renderer/features/offlineButton.js",
+      "renderer/features/layout.js",
+      "renderer/features/content.js",
+      "renderer/features/activities.js",
+      "renderer/features/courses.js",
+      "renderer/features/assignments.js",
+      "renderer/features/quizzes.js",
+      "renderer/features/grades.js",
+      "renderer/features/announcements.js",
+      "renderer/features/inbox.js",
+      "renderer/features/quizImport.js",
+      "renderer/features/quickChatWidget.js",
       "renderer/main.js"
     ],
     "styles": [
       "renderer/styles/07-moodle-hub.css",
       "renderer/styles/11-moodle-workspace.css",
-      "renderer/styles/18-v202-study-moodle.css",
       "renderer/styles/21-moodle-activities-vault.css"
     ]
   },

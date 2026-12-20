@@ -298,6 +298,57 @@ class MoodleClient {
     if (!this.baseUrl) throw new MoodleError(MOODLE_URL_HINT);
   }
 
+  async _parseJsonResponse(res, endpointLabel = 'Moodle endpoint') {
+    const rawText = typeof res?.text === 'function' ? await res.text() : '';
+    const contentType = String(res?.headers?.get?.('content-type') || '').toLowerCase();
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) {
+      return { data: null, htmlError: '' };
+    }
+    try {
+      return { data: JSON.parse(trimmed), htmlError: '' };
+    } catch {
+      const looksHtml = contentType.includes('text/html') || /^<!doctype|^<html/i.test(trimmed);
+      if (!looksHtml) {
+        return {
+          data: null,
+          htmlError: `${endpointLabel} returned an unexpected non-JSON response (HTTP ${res?.status || '?'}). Check your Moodle site URL.`,
+        };
+      }
+      const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(trimmed);
+      const pageTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      const lower = trimmed.toLowerCase();
+      if (/microsoftonline|saml|shibboleth|single sign|sso|adfs|cas\/login|oauth/.test(lower)) {
+        return {
+          data: null,
+          htmlError: `This Moodle site redirected to a browser SSO sign-in page${pageTitle ? ` ("${pageTitle}")` : ''}. Sign in via your browser and paste your security token under Token Login.`,
+        };
+      }
+      if (/cloudflare|just a moment|attention required|captcha|ddos/.test(lower)) {
+        return {
+          data: null,
+          htmlError: `The site returned a security challenge page${pageTitle ? ` ("${pageTitle}")` : ''} instead of JSON. Try signing in with a Moodle mobile security token.`,
+        };
+      }
+      if (/maintenance|temporarily unavailable|under maintenance/.test(lower)) {
+        return {
+          data: null,
+          htmlError: `Your Moodle site appears to be in maintenance mode${pageTitle ? ` ("${pageTitle}")` : ''}. Please try again shortly.`,
+        };
+      }
+      if (res?.status === 404 || /404|not found|page not found/.test(pageTitle.toLowerCase())) {
+        return {
+          data: null,
+          htmlError: `${endpointLabel} was not found (HTTP ${res?.status || 404}). Verify your Moodle URL includes the right path (for example https://moodle.polytechnic.bh/moodle).`,
+        };
+      }
+      return {
+        data: null,
+        htmlError: `Received an HTML web page instead of JSON from ${endpointLabel}${pageTitle ? ` ("${pageTitle}")` : ''}. Check your Moodle URL (including https:// and any subpath like /moodle) or use Token Login.`,
+      };
+    }
+  }
+
   async loginWithCredentials(username, password, moodleUrl = null) {
     this._useMoodleUrl(moodleUrl);
     const requestToken = async (targetBase) => {
@@ -316,25 +367,35 @@ class MoodleClient {
       });
     };
 
-    let res = await requestToken(this.baseUrl);
-    let data = null;
-    try { data = await res.json(); } catch { data = null; }
-
+    const isHttp = /^http:\/\//i.test(this.baseUrl);
     let discovered = null;
-    if (!data && (!res.ok || res.status === 404)) {
+    if (isHttp && !/localhost|127\.0\.0\.1/i.test(this.baseUrl)) {
+      discovered = await discoverMoodleSite(this.baseUrl, { userAgent: USER_AGENT }).catch(() => null);
+      if (discovered?.baseUrl && discovered.baseUrl !== this.baseUrl) {
+        this._useMoodleUrl(discovered.baseUrl);
+      }
+    }
+
+    let res = await requestToken(this.baseUrl);
+    let parsed = await this._parseJsonResponse(res, 'Moodle login endpoint');
+
+    // Run site discovery whenever response is non-JSON/HTML (even HTTP 200 WAF/SSO/soft-404) or HTTP error.
+    if (!parsed.data) {
       discovered = await discoverMoodleSite(this.baseUrl, { userAgent: USER_AGENT }).catch(() => null);
       if (discovered?.baseUrl && discovered.baseUrl !== this.baseUrl) {
         this._useMoodleUrl(discovered.baseUrl);
         res = await requestToken(this.baseUrl);
-        try { data = await res.json(); } catch { data = null; }
+        parsed = await this._parseJsonResponse(res, 'Moodle login endpoint');
       }
     }
 
+    const data = parsed.data;
     if (!data) {
       const cfg = discovered?.publicConfig;
       if (cfg && Number(cfg.typeoflogin) > 1) {
         throw new MoodleError('This Moodle site uses browser SSO sign-in. Sign in via Moodle in your browser and paste your mobile security token under Token Login.');
       }
+      if (parsed.htmlError) throw new MoodleError(parsed.htmlError);
       if (!res.ok) throw new MoodleError(`Moodle login HTTP ${res.status}`);
       throw new MoodleError('Unexpected non-JSON response from Moodle login endpoint.');
     }
@@ -356,7 +417,18 @@ class MoodleClient {
     this.clearCache();
 
     try {
-      const info = await this.getSiteInfo(true);
+      let info;
+      try {
+        info = await this.getSiteInfo(true);
+      } catch (firstErr) {
+        const discovered = await discoverMoodleSite(this.baseUrl, { userAgent: USER_AGENT }).catch(() => null);
+        if (discovered?.baseUrl && discovered.baseUrl !== this.baseUrl) {
+          this._useMoodleUrl(discovered.baseUrl);
+          info = await this.getSiteInfo(true);
+        } else {
+          throw firstErr;
+        }
+      }
       this.config.moodle.user_info = {
         userid: info.userid,
         username: info.username,
@@ -410,9 +482,13 @@ class MoodleClient {
       },
       body: form,
     });
-    if (!res.ok) throw new MoodleError(`Moodle API HTTP ${res.status}`);
-    const data = await res.json();
-    if (data && typeof data === 'object' && data.exception) {
+    const parsed = await this._parseJsonResponse(res, `Moodle API (${wsfunction})`);
+    if (!res.ok) throw new MoodleError(parsed.htmlError || `Moodle API HTTP ${res.status}`);
+    const data = parsed.data;
+    if (!data) {
+      throw new MoodleError(parsed.htmlError || `Moodle API (${wsfunction}) returned an empty or invalid JSON response.`);
+    }
+    if (typeof data === 'object' && data.exception) {
       throw new MoodleError(data.message || data.errorcode || 'Moodle API error');
     }
     return data;
@@ -1367,6 +1443,24 @@ class MoodleClient {
         signal: controller.signal,
       });
       if (!res.ok) throw new MoodleError(`Download failed HTTP ${res.status}`);
+      // Reject HTTP 200 HTML login pages or JSON error payloads when downloading binary files.
+      const ctype = String(res.headers?.get?.('content-type') || '').toLowerCase();
+      const destExt = path.extname(resolvedDest).toLowerCase();
+      const expectsBinary = Boolean(destExt && !['.html', '.htm', '.xhtml', '.json'].includes(destExt));
+      if (expectsBinary && (ctype.includes('text/html') || ctype.includes('application/json'))) {
+        let snippet = '';
+        try { snippet = (await res.text()).slice(0, 400); } catch {}
+        if (ctype.includes('application/json')) {
+          try {
+            const j = JSON.parse(snippet);
+            if (j?.error || j?.message) throw new MoodleError(`Moodle error downloading file: ${j.error || j.message}`);
+          } catch (e) {
+            if (e instanceof MoodleError) throw e;
+          }
+          throw new MoodleError('Moodle returned JSON instead of the requested file.');
+        }
+        throw new MoodleError('Moodle returned an HTML sign-in or error page instead of the file. Please sign in again.');
+      }
 
       resetStallTimer();
       const totalBytes = Number(res.headers?.get?.('content-length') || 0) || 0;

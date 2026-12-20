@@ -2,14 +2,19 @@
 
 // Adapter so MoodleClient can use PolyKit's api.html.parse() (bundled cheerio) without bundling cheerio.
 let registeredParser = null;
+let registeredFragmentParser = null;
 let cachedCheerio = undefined;
 
-function setHtmlParser(fn) {
+function setHtmlParser(fn, fragmentFn = null) {
   registeredParser = typeof fn === 'function' ? fn : null;
+  registeredFragmentParser = typeof fragmentFn === 'function' ? fragmentFn : null;
 }
 
 function load(html, _opts, _isDocument) {
   const markup = String(html || '');
+  if (_isDocument === false && registeredFragmentParser) {
+    return registeredFragmentParser(markup);
+  }
   if (registeredParser) {
     return registeredParser(markup);
   }

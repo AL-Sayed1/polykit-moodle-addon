@@ -36,6 +36,41 @@ function extractWwwrootFromHtml(html) {
   }
 }
 
+function extractDiscoveryCandidatesFromHtml(html, baseUrl) {
+  const text = String(html || '');
+  const found = [];
+  const add = (raw) => {
+    const n = normalizeMoodleUrl(raw);
+    if (n) found.push(n);
+  };
+  add(extractWwwrootFromHtml(text));
+  // <meta http-equiv="refresh" content="0;url=https://...">
+  const metaMatch = /<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]+content\s*=\s*["'][^"']*url\s*=\s*([^"'>;\s]+)/i.exec(text);
+  if (metaMatch) {
+    try { add(new URL(metaMatch[1], baseUrl).href); } catch {}
+  }
+  // JS window.location / location.href redirects
+  const jsMatch = /(?:window\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']/i.exec(text);
+  if (jsMatch) {
+    try { add(new URL(jsMatch[1], baseUrl).href); } catch {}
+  }
+  // Common /moodle/login/ link on portal landing pages
+  const linkMatch = /href\s*=\s*["']([^"']*\/moodle(?:\/login\/index\.php|\/my\/?|\/)?)["']/i.exec(text);
+  if (linkMatch) {
+    try { add(new URL(linkMatch[1], baseUrl).href); } catch {}
+  }
+  return found;
+}
+
+function isLocalHostname(urlStr) {
+  try {
+    const h = new URL(urlStr).hostname.toLowerCase();
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local');
+  } catch {
+    return false;
+  }
+}
+
 async function discoverMoodleSite(inputUrl, { fetchImpl = fetch, userAgent = 'PolyKit' } = {}) {
   const base = normalizeMoodleUrl(inputUrl);
   if (!base || typeof fetchImpl !== 'function') return { baseUrl: base, publicConfig: null };
@@ -43,13 +78,23 @@ async function discoverMoodleSite(inputUrl, { fetchImpl = fetch, userAgent = 'Po
   const probePublicConfig = async (candidate) => {
     if (!candidate) return null;
     try {
-      const res = await fetchImpl(`${candidate}/lib/ajax/service.php?info=tool_mobile_get_public_config`, {
+      // Check redirect first with GET so a 301/302 http->https redirect never drops the POST body.
+      let target = candidate;
+      const endpoint = `${candidate}/lib/ajax/service.php?info=tool_mobile_get_public_config`;
+      if (/^http:\/\//i.test(candidate) && !isLocalHostname(candidate)) {
+        const probeGet = await fetchImpl(`${candidate}/`, { redirect: 'follow', headers: { 'User-Agent': userAgent } }).catch(() => null);
+        const finalBase = normalizeMoodleUrl(probeGet?.url);
+        if (finalBase && /^https:\/\//i.test(finalBase)) target = finalBase;
+      }
+      const res = await fetchImpl(`${target}/lib/ajax/service.php?info=tool_mobile_get_public_config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'User-Agent': userAgent },
         body: JSON.stringify([{ index: 0, methodname: 'tool_mobile_get_public_config', args: {} }]),
       });
       if (!res || !res.ok) return null;
-      const payload = await res.json();
+      const text = typeof res.text === 'function' ? await res.text() : '';
+      let payload = null;
+      try { payload = text ? JSON.parse(text) : (typeof res.json === 'function' ? await res.json() : null); } catch { return null; }
       const first = Array.isArray(payload) ? payload[0] : null;
       if (first && !first.error && first.data && typeof first.data === 'object') {
         return first.data;
@@ -60,33 +105,70 @@ async function discoverMoodleSite(inputUrl, { fetchImpl = fetch, userAgent = 'Po
     return null;
   };
 
-  const directCfg = await probePublicConfig(base);
-  if (directCfg) {
-    return { baseUrl: normalizeMoodleUrl(directCfg.wwwroot) || base, publicConfig: directCfg };
+  // Build ordered candidate list: direct URL, https upgrade, /moodle subpath fallback, and HTML/redirect discoveries.
+  const tried = new Set();
+  const tryCandidate = async (candidate) => {
+    const clean = normalizeMoodleUrl(candidate);
+    if (!clean || tried.has(clean)) return null;
+    tried.add(clean);
+    const cfg = await probePublicConfig(clean);
+    if (cfg) {
+      return { baseUrl: normalizeMoodleUrl(cfg.wwwroot) || clean, publicConfig: cfg };
+    }
+    return null;
+  };
+
+  const directHit = await tryCandidate(base);
+  if (directHit) return directHit;
+
+  const extraCandidates = [];
+  if (/^http:\/\//i.test(base) && !isLocalHostname(base)) {
+    const httpsBase = base.replace(/^http:\/\//i, 'https://');
+    extraCandidates.push(httpsBase);
+    try {
+      const u = new URL(httpsBase);
+      if (!u.pathname || u.pathname === '/') extraCandidates.push(`${u.origin}/moodle`);
+    } catch {}
+  } else {
+    try {
+      const u = new URL(base);
+      if (!u.pathname || u.pathname === '/') extraCandidates.push(`${u.origin}/moodle`);
+    } catch {}
   }
 
-  try {
-    const res = await fetchImpl(`${base}/`, {
-      redirect: 'follow',
-      headers: { 'User-Agent': userAgent },
-    });
-    const html = typeof res?.text === 'function' ? await res.text() : '';
-    const candidates = [extractWwwrootFromHtml(html), normalizeMoodleUrl(res?.url)].filter(
-      (c, i, arr) => c && c !== base && arr.indexOf(c) === i
-    );
-    for (const candidate of candidates) {
-      const cfg = await probePublicConfig(candidate);
-      if (cfg) {
-        return { baseUrl: normalizeMoodleUrl(cfg.wwwroot) || candidate, publicConfig: cfg };
+  for (const seed of [base, ...extraCandidates]) {
+    try {
+      const res = await fetchImpl(`${seed}/`, {
+        redirect: 'follow',
+        headers: { 'User-Agent': userAgent },
+      });
+      const finalUrl = normalizeMoodleUrl(res?.url);
+      if (finalUrl) extraCandidates.push(finalUrl);
+      const html = typeof res?.text === 'function' ? await res.text() : '';
+      for (const found of extractDiscoveryCandidatesFromHtml(html, res?.url || seed)) {
+        extraCandidates.push(found);
       }
-      if (candidate) {
-        return { baseUrl: candidate, publicConfig: null };
+      if (finalUrl) {
+        try {
+          const fu = new URL(finalUrl);
+          if (!fu.pathname || fu.pathname === '/') extraCandidates.push(`${fu.origin}/moodle`);
+        } catch {}
       }
+    } catch {
+      // ignore discovery fetch failure
     }
-  } catch {
-    // ignore discovery fetch failure
   }
-  return { baseUrl: base, publicConfig: null };
+
+  let fallbackUrl = '';
+  for (const candidate of extraCandidates) {
+    const clean = normalizeMoodleUrl(candidate);
+    if (!clean || clean === base) continue;
+    if (!fallbackUrl) fallbackUrl = clean;
+    const hit = await tryCandidate(clean);
+    if (hit) return hit;
+  }
+
+  return { baseUrl: fallbackUrl || base, publicConfig: null };
 }
 
-module.exports = { MOODLE_URL_HINT, normalizeMoodleUrl, extractWwwrootFromHtml, discoverMoodleSite };
+module.exports = { MOODLE_URL_HINT, normalizeMoodleUrl, extractWwwrootFromHtml, extractDiscoveryCandidatesFromHtml, discoverMoodleSite };

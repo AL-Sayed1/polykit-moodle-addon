@@ -67,20 +67,30 @@ function register(opts) {
 
   registerTool(server, {
     name: 'polykit_moodle_materials',
-    description: 'Read-only access to synced Moodle course materials.',
+    description: 'Read-only access to synced Moodle course materials and file names.',
     shape: {
-      query: z.string().optional().describe('Optional search text.'),
+      query: z.string().optional().describe('Optional search text matching module, course, or filename.'),
+      course_id: z.number().int().positive().optional().describe('Optional numeric Moodle course id.'),
     },
     actions: {
-      list: { optional: [], note: 'List known Moodle materials.' },
-      search: { required: ['query'], note: 'Search synced Moodle materials by name.' },
+      list: { optional: ['course_id'], note: 'List known Moodle materials.' },
+      search: { required: ['query'], optional: ['course_id'], note: 'Search synced Moodle materials by name or filename.' },
     },
     annotations: ro,
-    run: ({ action, query }) => {
-      const list = readCache().materials || [];
+    run: ({ action, query, course_id }) => {
+      let list = Array.isArray(readCache().materials) ? readCache().materials : [];
+      if (course_id) list = list.filter((m) => Number(m.courseId) === Number(course_id));
       if (action === 'search') {
         const q = String(query || '').toLowerCase();
-        return { materials: list.filter((m) => String(m.name || '').toLowerCase().includes(q)) };
+        list = list.filter((m) => {
+          const hay = [
+            m.name,
+            m.courseCode,
+            m.section,
+            ...(Array.isArray(m.files) ? m.files.map((f) => f.filename) : []),
+          ].filter(Boolean).join(' ').toLowerCase();
+          return hay.includes(q);
+        });
       }
       return { materials: list };
     },
