@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "name": "AL-Sayed1/polykit-moodle-addon",
+  "addons": [
+    {
+      "id": "moodle",
+      "name": "Moodle",
+      "category": "LMS",
+      "summary": "Connect any Moodle site for courses, assignments, grades, quizzes, offline files, Study Hub quiz imports, and read-only AI tools.",
+      "homepage": "https://github.com/AL-Sayed1/polykit-moodle-addon",
+      "logo": "",
+      "facts": [
+        {
+          "id": "main",
+          "title": "Runs code in PolyKit’s background process",
+          "detail": "It can reach your files, the internet and other programs, as PolyKit itself can.",
+          "tone": "strong"
+        },
+        {
+          "id": "window",
+          "title": "Runs in the PolyKit window",
+          "detail": "It can see your Moodle data and do anything the window can, including installing other addons.",
+          "tone": "strong"
+        },
+        {
+          "id": "mcp",
+          "title": "Adds tools for AI assistants",
+          "detail": "Assistants connected to PolyKit’s MCP server can use them.",
+          "tone": ""
+        },
+        {
+          "id": "shortcuts",
+          "title": "Adds keyboard shortcuts",
+          "detail": "Open Moodle Hub",
+          "tone": ""
+        },
+        {
+          "id": "alerts",
+          "title": "Can send alerts",
+          "detail": "Moodle assignments, Moodle quizzes. Each has a switch in Settings.",
+          "tone": ""
+        }
+      ],
+      "versions": [
+        {
+          "version": "1.0.0",
+          "polykit": "4.0.0",
+          "url": "https://github.com/AL-Sayed1/polykit-moodle-addon/releases/download/moodle-v1.0.0/moodle.pkaddon",
+          "sha256": "9d1cb4c42030fb9227ec140b7ef9586469b021bc4a08b788768c103cc410d06c",
+          "size": 308094
+        }
+      ]
+    }
+  ]
+}
