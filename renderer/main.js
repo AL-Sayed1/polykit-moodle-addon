@@ -126,7 +126,7 @@
       label: 'Moodle',
       description: 'Connect any Moodle site with mobile web services enabled.',
       isConnected: () => Boolean(auth.authenticated),
-      statusLabel: () => (auth.authenticated ? 'Connected' : 'Disconnected'),
+      statusLabel: () => (auth.authenticated ? 'Connected' : 'Not connected'),
       openConnect: openConnectSheet,
       signOut: async () => {
         await api.invoke('logout');
@@ -135,7 +135,7 @@
 
     api.status.add({
       id: 'moodle',
-      label: (online) => (online ? 'Moodle Live' : 'Moodle Offline'),
+      label: (online) => (online ? 'Moodle · Connected' : 'Moodle · Not connected'),
       isOnline: () => Boolean(auth.authenticated),
       title: 'Moodle status — click to connect or manage',
       onClick: () => (auth.authenticated ? api.views.show('moodle') : openConnectSheet()),
