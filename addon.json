@@ -1,10 +1,11 @@
 {
   "id": "moodle",
   "name": "Moodle",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Connect PolyKit to any Moodle site: courses, offline files, assignments with guarded submission, quizzes, grades, forums, messages, Study Hub quiz import, and read-only AI tools.",
   "author": "AL-Sayed1",
   "homepage": "https://github.com/AL-Sayed1/polykit-moodle-addon",
+  "logo": "logo.png",
   "polykit": ">=4.0.0",
   "main": "main/index.js",
   "mcp": "mcp/index.js",

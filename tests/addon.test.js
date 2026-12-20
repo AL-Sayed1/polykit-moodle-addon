@@ -14,6 +14,12 @@ test('addon.json manifest is valid for PolyKit 4.0+', () => {
   assert.equal(manifest.polykit, '>=4.0.0');
   assert.equal(manifest.main, 'main/index.js');
   assert.equal(manifest.mcp, 'mcp/index.js');
+  assert.ok(manifest.logo, 'manifest.logo must be set');
+  const logoPath = path.join(__dirname, '..', manifest.logo);
+  assert.ok(fs.existsSync(logoPath), `missing logo: ${manifest.logo}`);
+  const logoBuf = fs.readFileSync(logoPath);
+  assert.equal(logoBuf.toString('hex', 0, 8), '89504e470d0a1a0a', 'logo must be a PNG');
+  assert.equal(logoBuf.readUInt32BE(16), logoBuf.readUInt32BE(20), 'logo must be square');
   assert.ok(fs.existsSync(path.join(__dirname, '..', manifest.main)));
   assert.ok(fs.existsSync(path.join(__dirname, '..', manifest.mcp)));
   for (const rel of [...manifest.renderer.scripts, ...manifest.renderer.styles]) {

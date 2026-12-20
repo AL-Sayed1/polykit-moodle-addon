@@ -1,0 +1,22 @@
+name: Addons
+
+# Pull requests check, test and pack; pushes to main release new versions and update addons.json.
+# See https://github.com/AL-Sayed1/polykit/tree/main/.github/actions/addon-list
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: addons-${{ github.ref }}
+
+jobs:
+  addons:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: AL-Sayed1/polykit/.github/actions/addon-list@main

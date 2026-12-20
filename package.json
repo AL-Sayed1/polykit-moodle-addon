@@ -1,6 +1,6 @@
 {
   "name": "polykit-moodle-addon",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Official Moodle LMS addon for PolyKit 4.0+",
   "license": "GPL-3.0-only",
   "repository": {
