@@ -1,0 +1,389 @@
+/* =========================================================================
+   MOODLE ACTIVITIES, LIVE CLASSES, OFFLINE VAULT MANAGER & INSTRUCTOR CARDS
+   ========================================================================= */
+
+.course-offline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.course-offline-btn.is-synced {
+  border-color: var(--green);
+  color: var(--green);
+}
+/* The button leads the header row, so its hover card opens to the right and never leaves the pane. */
+.course-offline-wrap .toolbar-hover-card {
+  right: auto;
+  left: 0;
+  text-align: left;
+}
+/* The open menu takes the card's place. */
+.course-offline-wrap:has([aria-expanded="true"]) .toolbar-hover-card {
+  visibility: hidden;
+}
+
+.course-instructor-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+.course-instructor-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.instructor-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--accent-soft, rgba(224, 145, 50, 0.16));
+  color: var(--accent);
+  border: 1px solid rgba(224, 145, 50, 0.32);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.dash-instructors-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+}
+.instructor-mini-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+.instructor-mini-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.instructor-popover {
+  position: fixed;
+  z-index: var(--z-toast);
+  width: 316px;
+  max-width: calc(100vw - 24px);
+  padding: 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-lg);
+}
+.instructor-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.instructor-popover-email {
+  font-size: 11.5px;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  word-break: break-all;
+  margin-bottom: 10px;
+}
+
+.live-class-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(88, 178, 186, 0.38);
+  background: rgba(88, 178, 186, 0.08);
+}
+
+.moodle-url-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+  margin-top: 6px;
+}
+.url-domain-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.moodle-activity-inline {
+  margin-top: 8px;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.choice-option-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  cursor: pointer;
+  overflow: hidden;
+}
+.choice-option-row.is-disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.choice-option-row.is-selected {
+  border-color: var(--accent);
+}
+.choice-bar-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgba(224, 145, 50, 0.12);
+  pointer-events: none;
+}
+
+.feedback-form-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.feedback-item-block {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.checklist-progress-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+.checklist-progress-fill {
+  height: 100%;
+  background: var(--green);
+  transition: width 0.2s ease;
+}
+.checklist-item-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 12.5px;
+}
+.checklist-heading-row {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  padding: 4px 2px 0;
+}
+
+.oublog-entry-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bbb-room-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vault-dir-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+}
+.vault-settings-course-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+}
+
+/* Rich Section Summaries & Click-to-Play Video Cards */
+.course-sec-summary-rich {
+  padding: 6px 4px 10px;
+  font-size: 13px;
+  line-height: 1.58;
+  color: var(--text-primary);
+  overflow-x: auto;
+}
+.course-sec-summary-rich p {
+  margin: 0 0 8px;
+}
+.course-sec-summary-rich p.moodle-mso-bullet {
+  padding-left: 16px;
+  text-indent: -10px;
+  margin-bottom: 5px;
+}
+.course-sec-summary-rich blockquote {
+  margin: 0 0 12px;
+  padding: 0;
+  border: none;
+}
+.course-sec-summary-rich table {
+  width: 100%;
+  max-width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0 12px;
+  font-size: 12.25px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.course-sec-summary-rich th,
+.course-sec-summary-rich td {
+  border: 1px solid var(--border-hairline);
+  padding: 8px 10px;
+  vertical-align: middle;
+  color: var(--text-primary);
+}
+.course-sec-summary-rich th,
+.course-sec-summary-rich tr:first-child td strong {
+  font-weight: 700;
+}
+.course-sec-summary-rich img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  vertical-align: middle;
+  margin: 4px 6px 4px 0;
+}
+
+.moodle-video-card {
+  width: 100%;
+  max-width: 680px;
+  margin: 10px 0;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.moodle-video-poster {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, rgba(224, 145, 50, 0.12), rgba(88, 178, 186, 0.10));
+}
+.moodle-video-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+.moodle-video-play-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-on);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.moodle-video-frame-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #0d0c0b;
+}
+.moodle-video-frame-wrap iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+
+
+
+

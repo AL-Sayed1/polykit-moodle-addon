@@ -1,0 +1,13 @@
+{
+  "name": "polykit-moodle-addon",
+  "version": "1.0.0",
+  "description": "Official Moodle LMS addon for PolyKit 4.0+",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AL-Sayed1/polykit-moodle-addon"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

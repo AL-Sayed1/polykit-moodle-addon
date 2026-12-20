@@ -1,0 +1,191 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+const mainMod = require('../main/index');
+const mcpMod = require('../mcp/index');
+
+test('addon.json manifest is valid for PolyKit 4.0+', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'addon.json'), 'utf8'));
+  assert.equal(manifest.id, 'moodle');
+  assert.equal(manifest.polykit, '>=4.0.0');
+  assert.equal(manifest.main, 'main/index.js');
+  assert.equal(manifest.mcp, 'mcp/index.js');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', manifest.main)));
+  assert.ok(fs.existsSync(path.join(__dirname, '..', manifest.mcp)));
+  for (const rel of [...manifest.renderer.scripts, ...manifest.renderer.styles]) {
+    assert.ok(fs.existsSync(path.join(__dirname, '..', rel)), `missing ${rel}`);
+  }
+});
+
+test('main module registers exclusively against generic LMS hooks', () => {
+  const registered = { fileSources: [], headerRules: [], notifiers: [], importSources: [], capabilities: [], ipc: [] };
+  const store = new Map();
+  const api = {
+    id: 'moodle',
+    settings: { get: () => store.get('settings') || {}, set: (v) => store.set('settings', v) },
+    secrets: { get: (k) => store.get(`s:${k}`) || '', set: (k, v) => store.set(`s:${k}`, v), clear: () => store.delete('s:token') },
+    data: { readJson: (_f, fb) => fb, writeJson() {}, deleteFile() {} },
+    log: { redact() {}, info() {}, warn() {}, error() {} },
+    emit() {},
+    onSignOut() {},
+    ipc: { handle: (name) => registered.ipc.push(name) },
+    fileSources: { register: (def) => registered.fileSources.push(def.id) },
+    net: { addHeaderRule: (def) => registered.headerRules.push(def) },
+    notifier: { addSource: (def) => registered.notifiers.push(def.id) },
+    study: { addImportSource: (def) => registered.importSources.push(def.id) },
+    capabilities: { provide: (name) => registered.capabilities.push(name) },
+  };
+  mainMod.activate(api);
+  assert.deepEqual(registered.fileSources, ['moodle']);
+  assert.equal(registered.headerRules.length, 1);
+  assert.deepEqual(registered.notifiers, ['assignments', 'quizzes']);
+  assert.deepEqual(registered.importSources, ['quiz-bank']);
+  assert.deepEqual(registered.capabilities, ['lms.moodle']);
+  assert.ok(registered.ipc.includes('saveLogin'));
+  assert.ok(registered.ipc.includes('sync'));
+  const st = mainMod._getState();
+  assert.ok(st && typeof st.client.getQuizAttemptReview === 'function', 'wires the real MoodleClient, not a shim');
+  assert.equal(typeof st.client.getAssignments, 'function');
+  assert.equal(typeof st.client.getGrades, 'function');
+  mainMod.deactivate();
+});
+
+test('renderer registers all Study surfaces, Hub view, coursework, accounts, spotlight, and MCP cards', async () => {
+  const seen = { views: [], surfaces: [], capabilities: [], coursework: [], accounts: [], status: [], importSources: [], scopes: [], courseProviders: 0, mcpCards: [] };
+  let initFn = null;
+  globalThis.PolyKitAddons = { register: (id, fn) => { assert.equal(id, 'moodle'); initFn = fn; } };
+  delete require.cache[require.resolve('../renderer/main')];
+  require('../renderer/main');
+  assert.equal(typeof initFn, 'function');
+  const fakeEl = { querySelector: () => null, querySelectorAll: () => [] };
+  await initFn({
+    invoke: async () => ({ success: true, authenticated: false, baseUrl: '', userInfo: null, data: {} }),
+    on() {},
+    toast() {},
+    render() {},
+    ui: { sheet: async () => null },
+    status: { add: (d) => seen.status.push(d.id), refresh() {} },
+    views: { add: (d) => { seen.views.push(d.id); return fakeEl; }, show() {} },
+    surfaces: { addAction: (d) => seen.surfaces.push(`${d.surface}:${d.id}`) },
+    capabilities: { provide: (k) => seen.capabilities.push(k) },
+    coursework: { registerProvider: (d) => seen.coursework.push(d.id) },
+    accounts: { register: (d) => seen.accounts.push(d.id) },
+    study: { addImportSource: (d) => seen.importSources.push(d.id) },
+    spotlight: { addScope: (d) => seen.scopes.push(d.id), addCourseProvider: () => { seen.courseProviders += 1; } },
+    sync: { onHydrate() {}, register() {} },
+    mcp: { addToolCard: (d) => seen.mcpCards.push(d.name) },
+  });
+  assert.deepEqual(seen.views, ['moodle']);
+  assert.deepEqual(seen.capabilities.sort(), ['coursework-hub', 'lms.loginProviders']);
+  assert.deepEqual(seen.coursework, ['moodle']);
+  assert.deepEqual(seen.accounts, ['moodle']);
+  assert.deepEqual(seen.status, ['moodle']);
+  assert.deepEqual(seen.importSources, ['quiz-bank']);
+  assert.deepEqual(seen.surfaces.sort(), [
+    'study.decks.empty:pull-moodle-quizzes',
+    'study.overview.empty:pull-quiz-empty',
+    'study.ribbon.study:pull-quizzes',
+    'study.sidebar.create:pull-quiz',
+  ]);
+  assert.deepEqual(seen.scopes.sort(), ['assign', 'course', 'materials', 'quiz']);
+  assert.equal(seen.courseProviders, 1);
+  assert.equal(seen.mcpCards.length, 4);
+  delete globalThis.PolyKitAddons;
+});
+
+test('mcp module registers all 4 read-only Moodle tools', () => {
+  const tools = [];
+  mcpMod.register({
+    server: {},
+    z: { string: () => ({ optional: () => ({ describe: () => ({}) }), describe: () => ({}) }), number: () => ({ int: () => ({ positive: () => ({ optional: () => ({ describe: () => ({}) }) }) }) }) },
+    data: { readJson: () => ({ courses: [{ id: 1, shortname: 'IT101' }] }) },
+    registerTool: (_srv, def) => tools.push(def),
+    annotations: { READ_ONLY_ANNOTATIONS: { readOnlyHint: true } },
+  });
+  assert.deepEqual(tools.map((t) => t.name).sort(), [
+    'polykit_moodle_assessments',
+    'polykit_moodle_assignments',
+    'polykit_moodle_courses',
+    'polykit_moodle_materials',
+  ]);
+  for (const t of tools) assert.equal(t.annotations.readOnlyHint, true);
+});
+
+test('MoodleClient._rewriteHtmlMediaUrls resolves relative and pluginfile media URLs', () => {
+  const { setHtmlParser } = require('../main/services/htmlLoader');
+  const { MoodleClient } = require('../main/services/moodleClient');
+  const attrsSeen = [];
+  // Minimal attribute-rewriting parser stub so the unit test stays zero-dependency.
+  setHtmlParser((html) => {
+    let out = html;
+    const elements = [];
+    const tagRe = /<(img|video|audio|source)\b[^>]*>/gi;
+    out = out.replace(tagRe, (full, tag) => {
+      const entry = { tag: tag.toLowerCase(), raw: full, attrs: {} };
+      full.replace(/\b(src|poster)=(["'])([^"']*)\2/gi, (_, k, _q, v) => {
+        entry.attrs[k.toLowerCase()] = v;
+        return '';
+      });
+      elements.push(entry);
+      return `__EL_${elements.length - 1}__`;
+    });
+    const $ = (arg) => {
+      if (typeof arg === 'string') {
+        const specs = arg.split(',').map((s) => s.trim().toLowerCase());
+        return {
+          each: (fn) => {
+            elements.forEach((el, idx) => {
+              if (specs.some((sp) => {
+                const m = sp.match(/^([a-z]+)\[([a-z]+)\]$/);
+                return m && el.tag === m[1] && Object.prototype.hasOwnProperty.call(el.attrs, m[2]);
+              })) {
+                fn(idx, el);
+              }
+            });
+          },
+        };
+      }
+      return {
+        attr: (name, value) => {
+          const key = name.toLowerCase();
+          if (value === undefined) return arg.attrs[key];
+          attrsSeen.push([arg.tag, key, arg.attrs[key], value]);
+          arg.attrs[key] = value;
+          return value;
+        },
+      };
+    };
+    $.html = () => out.replace(/__EL_(\d+)__/g, (_, i) => {
+      const el = elements[Number(i)];
+      let s = el.raw;
+      for (const [k, v] of Object.entries(el.attrs)) {
+        s = s.replace(new RegExp(`\\b${k}=(["'])[^"']*\\1`, 'i'), `${k}="${v}"`);
+      }
+      return s;
+    });
+    return $;
+  });
+  try {
+    const client = new MoodleClient();
+    client.config = { moodle: { base_url: 'https://lms.example.edu', token: 'tok123' } };
+    const input = [
+      '<video poster="/pluginfile.php/1/mod_page/content/0/thumb.jpg" controls>',
+      '<source src="https://lms.example.edu/pluginfile.php/1/mod_page/content/0/lecture.mp4" type="video/mp4">',
+      '</video>',
+      '<audio src="/pluginfile.php/1/mod_page/content/0/clip.mp3"></audio>',
+      '<img src="diagram.png">',
+    ].join('');
+    const result = client._rewriteHtmlMediaUrls(input, 'https://lms.example.edu/pluginfile.php/1/mod_book/chapter/2/index.html');
+    assert.match(result, /poster="https:\/\/lms\.example\.edu\/webservice\/pluginfile\.php\/1\/mod_page\/content\/0\/thumb\.jpg\?token=tok123"/);
+    assert.match(result, /src="https:\/\/lms\.example\.edu\/webservice\/pluginfile\.php\/1\/mod_page\/content\/0\/lecture\.mp4\?token=tok123"/);
+    assert.match(result, /src="https:\/\/lms\.example\.edu\/webservice\/pluginfile\.php\/1\/mod_page\/content\/0\/clip\.mp3\?token=tok123"/);
+    assert.match(result, /src="https:\/\/lms\.example\.edu\/pluginfile\.php\/1\/mod_book\/chapter\/2\/diagram\.png"/);
+    assert.ok(attrsSeen.length >= 4);
+  } finally {
+    setHtmlParser(null);
+  }
+});
