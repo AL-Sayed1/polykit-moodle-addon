@@ -31,7 +31,7 @@
         {
           "id": "shortcuts",
           "title": "Adds keyboard shortcuts",
-          "detail": "Open Moodle Hub",
+          "detail": "Open Moodle Hub, Moodle Hub: Courses, Moodle Hub: Assignments, Moodle Hub: Quizzes, Moodle Hub: Grades, Moodle Hub: Announcements and 5 more",
           "tone": ""
         },
         {
@@ -42,6 +42,13 @@
         }
       ],
       "versions": [
+        {
+          "version": "1.1.0",
+          "polykit": "4.1.0",
+          "url": "https://github.com/AL-Sayed1/polykit-moodle-addon/releases/download/moodle-v1.1.0/moodle.pkaddon",
+          "sha256": "f1e6df2772bf82f575c7692398ffab75225ba0a70342c0405356203b0e668b09",
+          "size": 206595
+        },
         {
           "version": "1.0.6",
           "polykit": "4.0.0",
