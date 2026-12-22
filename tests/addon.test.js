@@ -355,3 +355,33 @@ test('a sync lists the files of every course, not only the first twelve', async 
   assert.equal(cache.materials.at(-1).courseCode, 'C30');
   mainMod.deactivate();
 });
+
+test('grades, announcements and material search cover every active course', async () => {
+  const { MoodleClient } = require('../main/services/moodleClient');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'moodle-addon-'));
+  try {
+    const client = new MoodleClient({ configPath: path.join(dir, 'config.json') });
+    const courses = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, shortname: `C${i + 1}`, fullname: `Course ${i + 1}`, is_active: true }));
+    const graded = [];
+    const read = [];
+    Object.assign(client, {
+      _getCached: () => null,
+      _setCached: () => {},
+      _getUserId: async () => 5,
+      getCourses: async () => courses,
+      getCourseContents: async (id) => { read.push(id); return []; },
+      call: async (fn, params) => {
+        if (fn === 'gradereport_user_get_grade_items') { graded.push(params.courseid); return { usergrades: [] }; }
+        if (fn === 'mod_forum_get_forums_by_courses') return Object.values(params).map((course) => ({ id: course, course, type: 'news' }));
+        return { discussions: [{ id: params.forumid, discussion: params.forumid, name: 'News' }] };
+      },
+    });
+    await client.getGrades();
+    assert.equal(graded.length, 30);
+    assert.equal((await client.getAnnouncements()).length, 30);
+    await client.searchMaterials('');
+    assert.equal(read.length, 30);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

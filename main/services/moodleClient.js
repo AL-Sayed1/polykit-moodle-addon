@@ -1227,7 +1227,7 @@ class MoodleClient {
       const activeByCode = byCode.filter((c) => c.is_active);
       courses = activeByCode.length ? activeByCode : byCode;
     } else {
-      courses = courses.filter((c) => c.is_active).slice(0, 16);
+      courses = courses.filter((c) => c.is_active);
     }
 
     const matches = [];
@@ -1286,7 +1286,8 @@ class MoodleClient {
     if (hit) return hit;
 
     const userid = await this._getUserId();
-    const active = (await this.getCourses(forceRefresh)).filter((c) => c.is_active).slice(0, 12);
+    // Every active course: call() spaces the requests, so more courses only take longer.
+    const active = (await this.getCourses(forceRefresh)).filter((c) => c.is_active);
 
     const results = await runWithConcurrency(active, 3, async (course) => {
       try {
@@ -1309,7 +1310,7 @@ class MoodleClient {
     const hit = this._getCached('announcements', forceRefresh);
     if (hit) return hit;
 
-    const active = (await this.getCourses(forceRefresh)).filter((c) => c.is_active).slice(0, 12);
+    const active = (await this.getCourses(forceRefresh)).filter((c) => c.is_active);
     if (!active.length) return [];
 
     const courseMap = new Map(active.map((c) => [c.id, c]));
