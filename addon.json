@@ -1,7 +1,7 @@
 {
   "id": "moodle",
   "name": "Moodle",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Connect PolyKit to any Moodle site: courses, offline files, assignments with guarded submission, quizzes, grades, forums, messages, Study Hub quiz import, and read-only AI tools.",
   "author": "AL-Sayed1",
   "homepage": "https://github.com/AL-Sayed1/polykit-moodle-addon",
@@ -56,6 +56,8 @@
       "members": {
         "isConnected()": "True when signed in.",
         "showTab(tab)": "Opens the hub on a tab.",
+        "hasTab(tab)": "True when the hub has that tab.",
+        "label": "The name to offer this hub under.",
         "openItem(item)": "Opens a course, assignment or quiz from coursework data.",
         "openConnect()": "Opens the sign-in window.",
         "openDocPreview(opts)": "Shows a course file in the preview window.",
@@ -69,7 +71,7 @@
       "version": "1",
       "summary": "Campus presets for the Moodle sign-in window.",
       "members": {
-        "register(provider)": "Adds { id, label, url, lockUrl, default }: a button that fills in the site address. Returns a remove function.",
+        "register(provider)": "Adds { id, label, description, url, lockUrl, fields, default, signIn }: a preset button in the sign-in window. Returns a remove function.",
         "list()": "The presets added so far."
       }
     },

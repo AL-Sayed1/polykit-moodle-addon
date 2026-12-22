@@ -97,7 +97,7 @@ function register(opts) {
 
   registerTool(server, {
     name: 'polykit_moodle_materials',
-    description: 'Course files and resources of the first 12 Moodle courses, as of the last sync (read-only, names and links only, no file contents). Actions: `list` (optional: course_id) and `search` (required: query, matched against names, course codes, sections and file names; optional: course_id) → `{ materials: [{ id, courseId, courseCode, section, name, files }] }`. List actions take `offset` and `limit` (default 30, at most 100) and add `{ total, nextOffset }`; long text is cut.',
+    description: 'Course files and resources of your Moodle courses, as of the last sync (read-only, names and links only, no file contents). Actions: `list` (optional: course_id) and `search` (required: query, matched against names, course codes, sections and file names; optional: course_id) → `{ materials: [{ id, courseId, courseCode, section, name, files }] }`. List actions take `offset` and `limit` (default 30, at most 100) and add `{ total, nextOffset }`; long text is cut.',
     shape: {
       query: z.string().max(200).optional().describe('Text to look for (search).'),
       course_id: z.number().int().positive().optional().describe('Numeric Moodle course id.'),

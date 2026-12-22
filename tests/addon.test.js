@@ -265,3 +265,93 @@ test('MoodleQuickChatWidget migrates legacy quick-chat id via formerIds and stay
   assert.equal(registered[0].opts.autoAdd, false);
   delete globalThis.MoodleQuickChatWidget;
 });
+
+test('sign-in presets keep their fields and own sign-in, and search commands open their tab', async () => {
+  const provided = {};
+  let view = null;
+  const opened = [];
+  delete require.cache[require.resolve('../renderer/help')];
+  require('../renderer/help');
+  let initFn = null;
+  globalThis.PolyKitAddons = { register: (_id, fn) => { initFn = fn; } };
+  delete require.cache[require.resolve('../renderer/main')];
+  require('../renderer/main');
+  const noop = () => {};
+  await initFn({
+    invoke: async () => ({ success: true, authenticated: false, baseUrl: '', userInfo: null, data: {} }),
+    on: noop,
+    toast: noop,
+    render: noop,
+    ui: { sheet: async () => null },
+    status: { add: noop, refresh: noop },
+    views: { add: (d) => { view = d; return { querySelector: () => null, querySelectorAll: () => [] }; }, show: (id) => opened.push(id) },
+    surfaces: { addAction: noop },
+    capabilities: { provide: (name, impl) => { provided[name] = impl; } },
+    coursework: { registerProvider: noop },
+    accounts: { register: noop },
+    study: { addImportSource: noop },
+    spotlight: { addScope: noop, addCourseProvider: noop },
+    sync: { onHydrate: noop, register: noop },
+    mcp: { addToolCard: noop },
+    shortcuts: { on: noop },
+    help: { addPages: noop },
+  });
+
+  const logins = provided['lms.loginProviders'];
+  const signIn = async () => ({ success: true });
+  logins.register({ id: 'plain', label: 'Plain', url: 'https://moodle.a.edu' });
+  logins.register({ id: 'sso', url: 'https://moodle.b.edu', fields: [], signIn, description: 'Single sign-on.' });
+  logins.register({ id: 'odd', fields: ['nope'] });
+  const [plain, sso, odd] = logins.list();
+  assert.deepEqual(plain.fields, ['username', 'password', 'token']);
+  assert.equal(plain.signIn, null);
+  assert.deepEqual([sso.label, sso.fields, sso.signIn, sso.description], ['sso', [], signIn, 'Single sign-on.']);
+  assert.deepEqual(odd.fields, ['username', 'password', 'token']);
+
+  const hub = provided['coursework-hub'];
+  assert.equal(hub.label, 'Moodle');
+  assert.equal(hub.hasTab('grades'), true);
+  assert.equal(hub.hasTab('nowhere'), false);
+  for (const cmd of view.spotlight) cmd.run();
+  assert.equal(opened.length, view.spotlight.length);
+  delete globalThis.PolyKitAddons;
+});
+
+test('a sync lists the files of every course, not only the first twelve', async () => {
+  const handlers = {};
+  const written = {};
+  const store = new Map();
+  mainMod.activate({
+    id: 'moodle',
+    settings: { get: () => store.get('settings') || {}, set: (v) => store.set('settings', v) },
+    secrets: { get: (k) => store.get(k) || '', set: (k, v) => store.set(k, v), clear: () => store.clear() },
+    data: { readJson: (_f, fb) => fb, writeJson: (f, v) => { written[f] = v; }, deleteFile() {} },
+    log: { redact() {}, info() {}, warn() {}, error() {} },
+    emit() {},
+    onSignOut() {},
+    ipc: { handle: (name, fn) => { handlers[name] = fn; } },
+    fileSources: { register() {} },
+    net: { addHeaderRule() {} },
+    notifier: { addSource() {} },
+    study: { addImportSource() {} },
+    capabilities: { provide() {} },
+  });
+  const { client } = mainMod._getState();
+  const courses = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, shortname: `C${i + 1}` }));
+  Object.defineProperty(client, 'isAuthenticated', { get: () => true, configurable: true });
+  Object.assign(client, {
+    getCourses: async () => courses,
+    getAssignments: async () => [],
+    getQuizzes: async () => [],
+    getGrades: async () => [],
+    getAnnouncements: async () => [],
+    getRecentUpdates: async () => ({ updates: [] }),
+    getCourseParticipants: async () => [],
+    getCourseContents: async (id) => [{ name: 'Week 1', modules: [{ id, modname: 'resource', name: `Notes ${id}`, files: [] }] }],
+  });
+  await handlers.sync({});
+  const cache = written['coursework_cache.json'];
+  assert.equal(cache.materials.length, 30);
+  assert.equal(cache.materials.at(-1).courseCode, 'C30');
+  mainMod.deactivate();
+});

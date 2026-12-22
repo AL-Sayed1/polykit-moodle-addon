@@ -186,7 +186,7 @@
           "blocks": [
             [
               "p",
-              "The Moodle addon provides the `lms.loginProviders` capability in the app window. A preset appears as a button in its sign-in window and fills in your site address."
+              "The Moodle addon provides the `lms.loginProviders` capability in the app window. A preset appears as a button in its sign-in window, beside **Any Moodle site**, and fills in your site address."
             ],
             [
               "code",
@@ -207,6 +207,18 @@
                 [
                   "`url`",
                   "The Moodle site address the preset fills in."
+                ],
+                [
+                  "`description`",
+                  "A line above the form, such as which password to use."
+                ],
+                [
+                  "`fields`",
+                  "Which of `username`, `password` and `token` to show. All three without it."
+                ],
+                [
+                  "`signIn(form)`",
+                  "Your own sign-in, run instead of Moodle's. `form` holds `moodleUrl`, `username`, `password` and `token`. Leave Moodle connected (`completeLogin` of `lms.moodle`) and return `{ success: true }`, or `{ success: false, message }`."
                 ],
                 [
                   "`lockUrl`",

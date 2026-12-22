@@ -152,14 +152,33 @@
     });
     const polykitAdapter = Object.assign({}, pkRoot.polykit || {}, { moodle: moodleInvokeAdapter });
 
+    // A campus preset from lms.loginProviders: { id, label, description?, url?, lockUrl?, fields?, default?, signIn? }.
+    const LOGIN_FIELDS = ['username', 'password', 'token'];
+    const loginPreset = (provider) => {
+      const signIn = typeof provider.signIn === 'function' ? provider.signIn : null;
+      const fields = Array.isArray(provider.fields) ? LOGIN_FIELDS.filter((f) => provider.fields.includes(f)) : LOGIN_FIELDS;
+      return {
+        ...provider,
+        id: String(provider.id),
+        label: String(provider.label || provider.id),
+        description: String(provider.description || ''),
+        // Only a preset with its own sign-in can ask for nothing (a single sign-on button).
+        fields: fields.length || signIn ? fields : LOGIN_FIELDS,
+        signIn,
+      };
+    };
+    const sameSite = (a, b) => String(a || '').replace(/\/+$/, '').toLowerCase() === String(b || '').replace(/\/+$/, '').toLowerCase();
+
     // Expose connect sheet (reading campus presets from lms.loginProviders!).
     const openConnectSheet = (preset = null) => {
-      const effectivePreset = preset || (!auth.baseUrl ? loginProviders.find((p) => p.default) || null : null);
+      let current = preset
+        || (auth.baseUrl ? loginProviders.find((p) => sameSite(p.url, auth.baseUrl)) : loginProviders.find((p) => p.default))
+        || null;
+      // "Any Moodle site" is the way back from a preset that locks the address or hides fields.
       const presetsHtml = loginProviders.length
-        ? `<div class="moodle-login-presets">${loginProviders.map((p, idx) => `<button type="button" class="btn btn-sm${(effectivePreset?.id === p.id) ? ' btn-primary' : ''}" data-moodle-preset="${idx}">${esc(p.label || p.id)}</button>`).join('')}</div>`
+        ? `<div class="moodle-login-presets">${[null, ...loginProviders].map((p, idx) => `<button type="button" class="btn btn-sm${current === p ? ' btn-primary' : ''}" data-moodle-preset="${idx - 1}">${esc(p ? p.label : 'Any Moodle site')}</button>`).join('')}</div>`
         : '';
-      const activeUrl = effectivePreset?.url || auth.baseUrl || '';
-      const lockUrl = Boolean(effectivePreset?.lockUrl && effectivePreset?.url);
+      const activeUrl = current?.url || auth.baseUrl || '';
       const signedIn = Boolean(auth.authenticated && auth.userInfo);
       const accountHtml = signedIn
         ? `<div class="moodle-login-account">
@@ -185,25 +204,24 @@
 
       const runOpen = async () => {
         return api.ui.sheet({
-          title: signedIn ? 'Moodle account' : effectivePreset?.label ? `Connect ${effectivePreset.label}` : 'Connect Moodle',
-          text: signedIn
-            ? 'Sign in again to renew your session or switch accounts.'
-            : effectivePreset?.description || 'Sign in to your university’s Moodle site.',
+          title: signedIn ? 'Moodle account' : 'Connect Moodle',
+          text: signedIn ? 'Sign in again to renew your session or switch accounts.' : '',
           html: `
             ${accountHtml}
             ${presetsHtml}
+            <p id="pk-moodle-login-note" class="moodle-login-hint"></p>
             <div id="pk-moodle-login-error" class="moodle-login-error hidden" role="alert"></div>
             <form class="moodle-login-form" id="pk-moodle-login-form" novalidate>
               <label class="moodle-login-field">
                 <span class="field-label">Moodle site</span>
-                <input class="input" name="baseUrl" type="url" placeholder="https://moodle.youruniversity.edu" value="${esc(activeUrl)}" autocomplete="url" ${lockUrl ? 'readonly' : ''} required />
+                <input class="input" name="baseUrl" type="url" placeholder="https://moodle.youruniversity.edu" value="${esc(activeUrl)}" autocomplete="url" required />
               </label>
               <div id="pk-moodle-cred-fields" class="moodle-login-group">
-                <label class="moodle-login-field">
+                <label class="moodle-login-field" id="pk-moodle-user-field">
                   <span class="field-label">Username</span>
                   <input class="input" name="username" type="text" placeholder="Student ID or username" autocomplete="username" />
                 </label>
-                <label class="moodle-login-field">
+                <label class="moodle-login-field" id="pk-moodle-pass-field">
                   <div class="moodle-login-field-head">
                     <span class="field-label">Password</span>
                     <button type="button" class="btn btn-ghost btn-xs" id="pk-moodle-toggle-pass">Show</button>
@@ -221,10 +239,10 @@
                 </label>
                 <p class="moodle-login-hint">For SSO / Microsoft login sites: open Moodle → Preferences → Security keys and copy the <strong>Moodle mobile web service</strong> token.</p>
               </div>
-              <div class="moodle-login-switch-row">
+              <div class="moodle-login-switch-row" id="pk-moodle-switch-row">
                 <button type="button" class="moodle-login-link" id="pk-moodle-switch-mode">Use a security token instead (SSO sites)</button>
               </div>
-              <p class="moodle-login-privacy">Your password is never stored — PolyKit exchanges it once for a local Moodle Mobile token.</p>
+              <p class="moodle-login-privacy" id="pk-moodle-login-privacy">Your password is never stored — PolyKit exchanges it once for a local Moodle Mobile token.</p>
             </form>`,
           buttons: [
             { label: 'Cancel', value: null },
@@ -241,17 +259,21 @@
                 const username = authMode === 'password' ? String(fd.get('username') || '').trim() : '';
                 const password = authMode === 'password' ? String(fd.get('password') || '') : '';
                 const token = authMode === 'token' ? String(fd.get('token') || '').trim() : '';
-                if (!baseUrl) {
+                if (!baseUrl && !current?.signIn) {
                   setError('Enter your Moodle site address.');
                   form.querySelector('input[name="baseUrl"]')?.focus();
                   return undefined;
                 }
-                if (authMode === 'password' && (!username || !password)) {
-                  setError('Enter both your username and password.');
-                  form.querySelector(username ? 'input[name="password"]' : 'input[name="username"]')?.focus();
+                const shown = current?.fields || LOGIN_FIELDS;
+                const missing = authMode === 'password'
+                  ? ['username', 'password'].filter((f) => shown.includes(f) && !(f === 'username' ? username : password))
+                  : [];
+                if (missing.length) {
+                  setError(missing.length === 2 ? 'Enter both your username and password.' : `Enter your ${missing[0]}.`);
+                  form.querySelector(`input[name="${missing[0]}"]`)?.focus();
                   return undefined;
                 }
-                if (authMode === 'token' && !token) {
+                if (authMode === 'token' && shown.includes('token') && !token) {
                   setError('Paste your Moodle security token.');
                   $('pk-moodle-token-input')?.focus();
                   return undefined;
@@ -264,7 +286,18 @@
                 }
                 let loginRes;
                 try {
-                  loginRes = await api.invoke('saveLogin', { baseUrl, username, password, token });
+                  if (current?.signIn) {
+                    // The preset signs in itself (single sign-on, say) and leaves Moodle connected.
+                    loginRes = (await current.signIn({ moodleUrl: baseUrl, username, password, token })) || {};
+                    if (loginRes.success) {
+                      const status = await api.invoke('status');
+                      loginRes = status?.authenticated
+                        ? { success: true, baseUrl: status.baseUrl, userInfo: status.userInfo }
+                        : { success: false, message: `${current.label} finished signing in, but Moodle is not connected.` };
+                    }
+                  } else {
+                    loginRes = await api.invoke('saveLogin', { baseUrl, username, password, token });
+                  }
                 } catch (err) {
                   loginRes = { success: false, message: err?.message || 'Could not connect to Moodle.' };
                 } finally {
@@ -329,31 +362,56 @@
         const switchBtn = $('pk-moodle-switch-mode');
         const credGroup = $('pk-moodle-cred-fields');
         const tokenGroup = $('pk-moodle-token-fields');
+        const shown = () => current?.fields || LOGIN_FIELDS;
+        // Which of the username, password and token boxes are on screen, for the chosen preset and mode.
+        const showFields = () => {
+          const fields = shown();
+          const hasPassword = fields.includes('username') || fields.includes('password');
+          const hasToken = fields.includes('token');
+          if (!hasToken) authMode = 'password';
+          else if (!hasPassword) authMode = 'token';
+          credGroup?.classList.toggle('hidden', authMode !== 'password' || !hasPassword);
+          tokenGroup?.classList.toggle('hidden', authMode !== 'token');
+          $('pk-moodle-user-field')?.classList.toggle('hidden', !fields.includes('username'));
+          $('pk-moodle-pass-field')?.classList.toggle('hidden', !fields.includes('password'));
+          $('pk-moodle-switch-row')?.classList.toggle('hidden', !(hasPassword && hasToken));
+          if (switchBtn) {
+            switchBtn.textContent = authMode === 'password'
+              ? 'Use a security token instead (SSO sites)'
+              : 'Use username and password instead';
+          }
+        };
+        const showPreset = () => {
+          const urlInput = form?.querySelector('input[name="baseUrl"]');
+          if (urlInput) urlInput.readOnly = Boolean(current?.lockUrl && current?.url);
+          const note = $('pk-moodle-login-note');
+          if (note) note.textContent = current?.description || (signedIn ? '' : 'Sign in to your university’s Moodle site.');
+          // The note about the password is true of PolyKit's own sign-in, when it asks for one.
+          $('pk-moodle-login-privacy')?.classList.toggle('hidden', Boolean(current?.signIn) || !shown().includes('password'));
+          showFields();
+        };
+
         switchBtn?.addEventListener('click', () => {
           authMode = authMode === 'password' ? 'token' : 'password';
-          credGroup?.classList.toggle('hidden', authMode !== 'password');
-          tokenGroup?.classList.toggle('hidden', authMode !== 'token');
-          switchBtn.textContent = authMode === 'password'
-            ? 'Use a security token instead (SSO sites)'
-            : 'Use username and password instead';
+          showFields();
           setError('');
           (authMode === 'token' ? $('pk-moodle-token-input') : form?.querySelector('input[name="username"]'))?.focus();
         });
 
         doc?.querySelectorAll('[data-moodle-preset]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            const p = loginProviders[Number(btn.dataset.moodlePreset)];
-            if (!p) return;
+            const previous = current;
+            current = loginProviders[Number(btn.dataset.moodlePreset)] || null;
+            authMode = 'password';
             doc?.querySelectorAll('[data-moodle-preset]').forEach((b) => b.classList.toggle('btn-primary', b === btn));
-            if (form && p.url) {
-              const urlInput = form.querySelector('input[name="baseUrl"]');
-              if (urlInput) {
-                urlInput.value = p.url;
-                urlInput.readOnly = Boolean(p.lockUrl);
-              }
-            }
+            const urlInput = form?.querySelector('input[name="baseUrl"]');
+            if (urlInput && current?.url) urlInput.value = current.url;
+            else if (urlInput && !current && previous?.url === urlInput.value) urlInput.value = auth.baseUrl || '';
+            setError('');
+            showPreset();
           });
         });
+        showPreset();
 
         // Focus username if site URL is already filled.
         if (activeUrl && form) {
@@ -373,7 +431,7 @@
       workspaceTab: true,
       role: 'coursework-hub',
       icon: HUB_ICON,
-      spotlight: TABS.map((t) => ({ label: `Moodle ${t[0].toUpperCase()}${t.slice(1)}` })),
+      spotlight: TABS.map((t) => ({ label: `Moodle ${t[0].toUpperCase()}${t.slice(1)}`, run: () => showTab(t) })),
       html: markup.hubHtml,
       onShow: () => {
         updateAuthGate();
@@ -531,8 +589,9 @@
       });
     }
 
+    const hubTabIds = () => features.moodleLayout?.moodleTabIds?.() || TABS;
     const showTab = (tab) => {
-      state.moodleTab = TABS.includes(tab) ? tab : 'courses';
+      state.moodleTab = hubTabIds().includes(tab) ? tab : 'courses';
       api.views.show('moodle');
       updateAuthGate();
       if (auth.authenticated) {
@@ -587,7 +646,9 @@
     // Shared Coursework Hub capability (coexists cleanly with Canvas via multi-provider capabilities).
     api.capabilities.provide('coursework-hub', {
       id: 'moodle',
+      label: 'Moodle',
       isConnected: () => Boolean(auth.authenticated),
+      hasTab: (tab) => hubTabIds().includes(tab),
       showTab,
       openItem,
       openConnect: () => openConnectSheet(),
@@ -599,9 +660,10 @@
     api.capabilities.provide('lms.loginProviders', {
       register(provider) {
         if (!provider?.id) return () => {};
-        loginProviders.push(provider);
+        const preset = loginPreset(provider);
+        loginProviders.push(preset);
         return () => {
-          const at = loginProviders.indexOf(provider);
+          const at = loginProviders.indexOf(preset);
           if (at >= 0) loginProviders.splice(at, 1);
         };
       },

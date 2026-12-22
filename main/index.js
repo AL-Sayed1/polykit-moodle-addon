@@ -326,7 +326,8 @@ function activate(api) {
     const materials = [];
     const teachers = [];
     const teacherRoleRe = /teacher|lecturer|professor|instructor|tutor/i;
-    for (const c of (Array.isArray(courses) ? courses : []).slice(0, 12)) {
+    // Every course, one request at a time (the client spaces them out), so search and the AI tools miss none.
+    for (const c of Array.isArray(courses) ? courses : []) {
       try {
         const secs = await client.getCourseContents(c.id, false);
         for (const sec of secs || []) {

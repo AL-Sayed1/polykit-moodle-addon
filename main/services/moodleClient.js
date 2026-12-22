@@ -1608,7 +1608,7 @@ class MoodleClient {
       courses = activeByCode.length ? activeByCode : byCode;
     } else {
       const active = courses.filter((c) => c.is_active);
-      courses = (active.length ? active : courses).slice(0, 16);
+      courses = active.length ? active : courses;
     }
 
     const results = [];
