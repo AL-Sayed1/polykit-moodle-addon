@@ -11,7 +11,7 @@ const mcpMod = require('../mcp/index');
 test('addon.json manifest is valid for PolyKit 4.0+', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'addon.json'), 'utf8'));
   assert.equal(manifest.id, 'moodle');
-  assert.equal(manifest.polykit, '>=4.0.0');
+  assert.equal(manifest.polykit, '>=4.1.0');
   assert.equal(manifest.main, 'main/index.js');
   assert.equal(manifest.mcp, 'mcp/index.js');
   assert.ok(manifest.logo, 'manifest.logo must be set');
@@ -61,7 +61,9 @@ test('main module registers exclusively against generic LMS hooks', () => {
 });
 
 test('renderer registers all Study surfaces, Hub view, coursework, accounts, spotlight, and MCP cards', async () => {
-  const seen = { views: [], surfaces: [], capabilities: [], coursework: [], accounts: [], status: [], importSources: [], scopes: [], courseProviders: 0, mcpCards: [] };
+  const seen = { views: [], surfaces: [], capabilities: [], coursework: [], accounts: [], status: [], importSources: [], scopes: [], courseProviders: 0, mcpCards: [], shortcuts: [], helpPages: [] };
+  delete require.cache[require.resolve('../renderer/help')];
+  require('../renderer/help');
   let initFn = null;
   globalThis.PolyKitAddons = { register: (id, fn) => { assert.equal(id, 'moodle'); initFn = fn; } };
   delete require.cache[require.resolve('../renderer/main')];
@@ -84,8 +86,13 @@ test('renderer registers all Study surfaces, Hub view, coursework, accounts, spo
     spotlight: { addScope: (d) => seen.scopes.push(d.id), addCourseProvider: () => { seen.courseProviders += 1; } },
     sync: { onHydrate() {}, register() {} },
     mcp: { addToolCard: (d) => seen.mcpCards.push(d.name) },
+    shortcuts: { on: (name) => seen.shortcuts.push(name) },
+    help: { addPages: (list) => seen.helpPages.push(...list.map((p) => p.id)) },
   });
   assert.deepEqual(seen.views, ['moodle']);
+  // Every manifest shortcut has a handler, and the Moodle Hub's Help pages come with the addon.
+  assert.deepEqual(seen.shortcuts.sort(), require('../addon.json').shortcuts.filter((s) => !s.view).map((s) => s.name).sort());
+  assert.deepEqual(seen.helpPages, ['moodle-courses', 'assignments', 'quizzes-grades', 'moodle-addon-logins']);
   assert.deepEqual(seen.capabilities.sort(), ['coursework-hub', 'lms.loginProviders']);
   assert.deepEqual(seen.coursework, ['moodle']);
   assert.deepEqual(seen.accounts, ['moodle']);
@@ -105,10 +112,13 @@ test('renderer registers all Study surfaces, Hub view, coursework, accounts, spo
 
 test('mcp module registers all 4 read-only Moodle tools', () => {
   const tools = [];
+  const chain = () => new Proxy({}, { get: () => chain });
+  const zStub = { string: chain, number: chain };
+  const many = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, course_id: i < 5 ? 7 : 8, name: `A${i}`, fileurl: 'https://m.example/pluginfile.php/1/f.pdf?forcedownload=1&token=secret' }));
   mcpMod.register({
     server: {},
-    z: { string: () => ({ optional: () => ({ describe: () => ({}) }), describe: () => ({}) }), number: () => ({ int: () => ({ positive: () => ({ optional: () => ({ describe: () => ({}) }) }) }) }) },
-    data: { readJson: () => ({ courses: [{ id: 1, shortname: 'IT101' }] }) },
+    z: zStub,
+    data: { readJson: () => ({ courses: [{ id: 1, shortname: 'IT101' }], assignments: many }) },
     registerTool: (_srv, def) => tools.push(def),
     annotations: { READ_ONLY_ANNOTATIONS: { readOnlyHint: true } },
   });
@@ -119,6 +129,11 @@ test('mcp module registers all 4 read-only Moodle tools', () => {
     'polykit_moodle_materials',
   ]);
   for (const t of tools) assert.equal(t.annotations.readOnlyHint, true);
+  // Lists come back in pages, and a file address never carries the access key.
+  const first = tools.find((t) => t.name === 'polykit_moodle_assignments').run({ action: 'list' });
+  assert.deepEqual([first.total, first.assignments.length, first.nextOffset], [45, 30, 30]);
+  assert.equal(tools.find((t) => t.name === 'polykit_moodle_assignments').run({ action: 'list', course_id: 7 }).total, 5);
+  assert.equal(first.assignments[0].fileurl, 'https://m.example/pluginfile.php/1/f.pdf?forcedownload=1');
 });
 
 test('MoodleClient._rewriteHtmlMediaUrls resolves relative and pluginfile media URLs', () => {

@@ -1,7 +1,7 @@
 /* =========================================================================
    MOODLE ACTIVITIES, LIVE CLASSES, RICH SUMMARIES & VIDEO CARDS (scoped)
    Core owns .course-offline-*, .instructor-*, .dash-instructors-strip,
-   .bbb-room-card, .vault-dir-box, and .vault-settings-course-row.
+   .vault-dir-box, and .vault-settings-course-row.
    ========================================================================= */
 #view-moodle .course-instructor-strip {
   display: flex;

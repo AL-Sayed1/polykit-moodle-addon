@@ -1,6 +1,6 @@
 # PolyKit Moodle Addon
 
-Official Moodle LMS integration for **PolyKit 4.0+**, built strictly against PolyKit's general-purpose LMS addon APIs.
+Official Moodle LMS integration for **PolyKit 4.1+**, built strictly against PolyKit's general-purpose LMS addon APIs.
 
 ## What it provides
 - **Coursework Hub view** (`Courses`, `Assignments`, `Quizzes`, `Grades`, `Announcements`, `Inbox`) with shared `hub` extension tabs for campus addons.

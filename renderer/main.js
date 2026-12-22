@@ -566,6 +566,24 @@
       }
     };
 
+    // Sub-tab keys (addon.json `shortcuts`, live only on this page). The tab bar is read each time, so tabs
+    // that other addons add take the next number.
+    const openTabAt = (index) => {
+      const ids = features.moodleLayout?.moodleTabIds?.() || TABS;
+      const tab = ids[(index + ids.length) % ids.length];
+      if (!tab) return;
+      state.moodleTab = tab;
+      if (auth.authenticated) features.moodleLayout?.switchMoodleTab(tab);
+    };
+    for (let n = 1; n <= 8; n += 1) {
+      api.shortcuts.on(`tab-${n}`, () => {
+        if (n <= (features.moodleLayout?.moodleTabIds?.() || TABS).length) openTabAt(n - 1);
+      });
+    }
+    const stepTab = (step) => openTabAt(Math.max(0, (features.moodleLayout?.moodleTabIds?.() || TABS).indexOf(state.moodleTab)) + step);
+    api.shortcuts.on('tab-prev', () => stepTab(-1));
+    api.shortcuts.on('tab-next', () => stepTab(1));
+
     // Shared Coursework Hub capability (coexists cleanly with Canvas via multi-provider capabilities).
     api.capabilities.provide('coursework-hub', {
       id: 'moodle',
@@ -765,6 +783,8 @@
       (cache.courses || []).map((c) => ({ code: c.shortname || c.code || '', title: c.fullname || c.title || '', id: String(c.id || '') }))
     );
 
+    api.help.addPages(pkRoot.__PolyKitMoodleHelpPages || []);
+
     // Sync lifecycle hooks.
     api.sync.onHydrate(async () => {
       const res = await api.invoke('cached').catch(() => null);
@@ -814,7 +834,7 @@
 
     // MCP tool cards on AI Integration & MCP page.
     for (const [name, description] of [
-      ['polykit_moodle_courses', 'Courses, dashboard, announcements and notifications (read-only)'],
+      ['polykit_moodle_courses', 'Courses, announcements and recent updates (read-only)'],
       ['polykit_moodle_assignments', 'Assignments and starter files (read-only)'],
       ['polykit_moodle_materials', 'List and search synced course materials and files (read-only)'],
       ['polykit_moodle_assessments', 'Quizzes, attempts and grades (read-only)'],

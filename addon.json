@@ -1,17 +1,18 @@
 {
   "id": "moodle",
   "name": "Moodle",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "description": "Connect PolyKit to any Moodle site: courses, offline files, assignments with guarded submission, quizzes, grades, forums, messages, Study Hub quiz import, and read-only AI tools.",
   "author": "AL-Sayed1",
   "homepage": "https://github.com/AL-Sayed1/polykit-moodle-addon",
   "logo": "logo.png",
-  "polykit": ">=4.0.0",
+  "polykit": ">=4.1.0",
   "main": "main/index.js",
   "mcp": "mcp/index.js",
   "renderer": {
     "scripts": [
       "renderer/markup.js",
+      "renderer/help.js",
       "renderer/features/offlineButton.js",
       "renderer/features/layout.js",
       "renderer/features/content.js",
@@ -46,6 +47,44 @@
       "default": false
     }
   ],
+  "provides": [
+    {
+      "name": "coursework-hub",
+      "in": "app",
+      "version": "1",
+      "summary": "Moodle Hub as PolyKit's Coursework Hub.",
+      "members": {
+        "isConnected()": "True when signed in.",
+        "showTab(tab)": "Opens the hub on a tab.",
+        "openItem(item)": "Opens a course, assignment or quiz from coursework data.",
+        "openConnect()": "Opens the sign-in window.",
+        "openDocPreview(opts)": "Shows a course file in the preview window.",
+        "refreshAssignments(force)": "Reloads assignments.",
+        "refreshView()": "Redraws the open tab."
+      }
+    },
+    {
+      "name": "lms.loginProviders",
+      "in": "app",
+      "version": "1",
+      "summary": "Campus presets for the Moodle sign-in window.",
+      "members": {
+        "register(provider)": "Adds { id, label, url, lockUrl, default }: a button that fills in the site address. Returns a remove function.",
+        "list()": "The presets added so far."
+      }
+    },
+    {
+      "name": "lms.moodle",
+      "in": "main",
+      "version": "1",
+      "summary": "The signed-in Moodle: its client, extra data providers and finishing a single sign-on.",
+      "members": {
+        "client": "The Moodle web service client for the signed-in person.",
+        "provideData(name, handler)": "Takes over one client method or web service function: handler(next, ...args).",
+        "completeLogin({ baseUrl, token })": "Signs Moodle in with a web service token you obtained."
+      }
+    }
+  ],
   "shortcuts": [
     {
       "name": "open-hub",
@@ -53,6 +92,16 @@
       "description": "Switch to the Moodle Hub view.",
       "keys": { "win": "Mod+Shift+M", "mac": "Mod+Shift+M" },
       "view": "moodle"
-    }
+    },
+    { "name": "tab-1", "label": "Moodle Hub: Courses", "keys": "Alt+1", "when": "moodle" },
+    { "name": "tab-2", "label": "Moodle Hub: Assignments", "keys": "Alt+2", "when": "moodle" },
+    { "name": "tab-3", "label": "Moodle Hub: Quizzes", "keys": "Alt+3", "when": "moodle" },
+    { "name": "tab-4", "label": "Moodle Hub: Grades", "keys": "Alt+4", "when": "moodle" },
+    { "name": "tab-5", "label": "Moodle Hub: Announcements", "keys": "Alt+5", "when": "moodle" },
+    { "name": "tab-6", "label": "Moodle Hub: Inbox", "keys": "Alt+6", "when": "moodle" },
+    { "name": "tab-7", "label": "Moodle Hub: 7th tab (added by another addon)", "keys": "Alt+7", "when": "moodle" },
+    { "name": "tab-8", "label": "Moodle Hub: 8th tab (added by another addon)", "keys": "Alt+8", "when": "moodle" },
+    { "name": "tab-prev", "label": "Moodle Hub: previous tab", "keys": "Alt+[", "when": "moodle" },
+    { "name": "tab-next", "label": "Moodle Hub: next tab", "keys": "Alt+]", "when": "moodle" }
   ]
 }
