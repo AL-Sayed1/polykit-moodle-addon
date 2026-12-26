@@ -11,6 +11,7 @@
   // app.js constants (initialised before this factory runs)
   const polykit = appApi.polykit;
   const $ = appApi.$;
+  const state = appApi.state;
   // app.js functions (late-bound, hoisted)
   function esc() { return appApi.esc.apply(this, arguments); }
   function safeText() { return appApi.safeText.apply(this, arguments); }
@@ -169,6 +170,11 @@
     const parser = new DOMParser();
     const doc = parser.parseFromString(preCleaned, 'text/html');
 
+    // The pages below find their buttons by data-* attributes, so a course's own must not pass for one.
+    doc.querySelectorAll('*').forEach((el) => {
+      for (const { name } of [...el.attributes]) if (name.startsWith('data-') && name !== 'data-mce-type') el.removeAttribute(name);
+    });
+
     // Convert <video> & Vimeo/YouTube <iframe> embeds BEFORE stripping unsafe tags
     doc.querySelectorAll('iframe').forEach((ifr) => {
       const src = ifr.getAttribute('src') || '';
@@ -319,11 +325,11 @@
       for (const attr of Array.from(el.attributes)) {
         const name = attr.name.toLowerCase();
         const val = String(attr.value || '').trim();
-        if (name.startsWith('on') || name === 'srcdoc' || name === 'bgcolor') {
+        if (name.startsWith('on') || ['srcdoc', 'bgcolor', 'id', 'name', 'action', 'formaction'].includes(name)) {
           el.removeAttribute(attr.name);
         } else if (isTableNode && (name === 'width' || name === 'height' || name === 'border' || name === 'cellpadding' || name === 'cellspacing')) {
           el.removeAttribute(attr.name);
-        } else if ((name === 'href' || name === 'src') && /^javascript:/i.test(val)) {
+        } else if (/(^|:)(href|src)$/.test(name) && /^(javascript|vbscript):/i.test(val.replace(/[\u0000-\u0020]+/g, ''))) {
           el.removeAttribute(attr.name);
         } else if (name === 'style') {
           if (isTableNode) {
@@ -335,6 +341,7 @@
             .replace(/(^|;)\s*color\s*:[^;]+;?/gi, '$1')
             .replace(/font-family\s*:[^;]+;?/gi, '')
             .replace(/font-size\s*:[^;]+;?/gi, '')
+            .replace(/(^|;)\s*(position|z-index)\s*:[^;]+;?/gi, '$1') // a course page must not cover PolyKit's own buttons
             .replace(/margin-(left|right)\s*:[^;]+;?/gi, '')
             .replace(/text-indent\s*:[^;]+;?/gi, '')
             .replace(/mso-[^:;]+\s*:[^;]+;?/gi, '')
@@ -347,7 +354,7 @@
           else el.removeAttribute('style');
         }
       }
-      if (el.tagName === 'A' && el.getAttribute('href')) {
+      if ((el.tagName === 'A' || el.tagName === 'AREA') && el.getAttribute('href')) {
         el.dataset.extHref = el.getAttribute('href');
         el.setAttribute('href', '#');
       }
@@ -368,13 +375,24 @@
   }
 
 
+  /** Opens a document linked in a post or page in PolyKit's reader. False when the link has to open in the browser. */
+  function openLinkedDocument(href) {
+    const { pathname } = new URL(href);
+    if (!/\/pluginfile\.php\//.test(pathname)) return false;
+    let name = pathname.split('/').pop();
+    try { name = decodeURIComponent(name); } catch { /* a stray % in the name: shown as it is */ }
+    if (!appApi.documents?.canOpen({ name })) return false;
+    appApi.documents.open({ name, fileurl: href });
+    return true;
+  }
+
   function bindMoodleLinks(container) {
     if (!container) return;
     container.querySelectorAll('[data-ext-href]').forEach((a) => {
       a.onclick = (ev) => {
         ev.preventDefault();
         const href = a.dataset.extHref;
-        if (href && /^https?:/i.test(href)) polykit.window.openExternal(href);
+        if (href && /^https?:/i.test(href) && !openLinkedDocument(href)) polykit.window.openExternal(href);
       };
     });
     container.querySelectorAll('[data-play-video-card]').forEach((btn) => {
@@ -430,13 +448,8 @@
         return;
       }
       if (moodleImgDataCache.has(url)) {
-        const cachedUrl = moodleImgDataCache.get(url);
-        if (cachedUrl) {
-          img.src = cachedUrl;
-          img.removeAttribute('data-moodle-img');
-        } else {
-          img.style.display = 'none';
-        }
+        img.src = moodleImgDataCache.get(url);
+        img.removeAttribute('data-moodle-img');
         return;
       }
       if (!byUrl.has(url)) byUrl.set(url, []);
@@ -461,7 +474,6 @@
                 im.removeAttribute('data-moodle-img');
               });
             } else {
-              moodleImgDataCache.set(url, null);
               imgs.forEach((im) => {
                 im.style.display = 'none';
               });
@@ -477,7 +489,10 @@
   }
 
 
+  let previewRun = 0; // the preview that was asked for last; a slower one before it must not take its place
+
   function closeDocPreview() {
+    previewRun += 1;
     $('doc-preview-sheet')?.classList.add('hidden');
     if ($('doc-preview-body')) $('doc-preview-body').innerHTML = '';
   }
@@ -502,11 +517,22 @@
     externalUrl = null,
     resolve = null,
   } = {}) {
+    // PolyKit 4.1's document reader: highlights, citations and the pages beside a note. Everything else stays here.
+    const { documents } = appApi;
+    const file = { name: filename || title, mimetype };
+    if (fileUrl && !resolve && html === null && !chapters && documents?.canOpen(file)) {
+      closeDocPreview();
+      await documents.open({ ...file, fileurl: fileUrl, courseId: courseId || undefined });
+      return;
+    }
+
     const sheet = $('doc-preview-sheet');
     const body = $('doc-preview-body');
     const actBtn = $('btn-doc-preview-action');
     const dlBtn = $('btn-doc-preview-download');
     if (!sheet || !body) return;
+    previewRun += 1;
+    const run = previewRun;
 
     let addNoteBtn = $('btn-doc-preview-add-note');
     if (!addNoteBtn && dlBtn?.parentElement) {
@@ -514,7 +540,7 @@
       addNoteBtn.type = 'button';
       addNoteBtn.id = 'btn-doc-preview-add-note';
       addNoteBtn.className = 'btn btn-sm hidden';
-      addNoteBtn.textContent = '+ Add to Note';
+      addNoteBtn.textContent = '+ Add to Journal';
       dlBtn.before(addNoteBtn);
     }
 
@@ -579,12 +605,8 @@
     if (!resolve && fileUrl && addNoteBtn && polykit?.notebook?.linkMaterial) {
       addNoteBtn.classList.remove('hidden');
       addNoteBtn.onclick = async () => {
-        const openDoc = appCtx.features.notebookPage?.current?.();
-        const target = openDoc?.kind === 'page'
-          ? { pageId: openDoc.id }
-          : openDoc?.kind === 'journal'
-            ? { date: openDoc.id }
-            : { date: new Date().toISOString().slice(0, 10) };
+        const now = new Date();
+        const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
         const entry = {
           kind: 'remote',
           provider: 'moodle',
@@ -593,18 +615,11 @@
           fileurl: fileUrl,
           mimetype: mimetype || '',
         };
-        const r = await polykit.notebook.linkMaterial({ target, add: [entry] }).catch((err) => ({ success: false, message: err.message }));
+        const r = await polykit.notebook.linkMaterial({ target: { date: today }, add: [entry] }).catch((err) => ({ success: false, message: err.message }));
         if (r?.success) {
-          appCtx.features.notebookMaterials?.refresh?.();
-          const where = openDoc?.kind === 'page' ? `“${openDoc.title || 'current page'}”` : "Today's Journal";
-          toast(`Linked ${entry.name} to ${where}`, {
-            actionLabel: 'Open Note',
-            onAction: () => {
-              closeDocPreview();
-              appApi.switchView?.('study');
-              appCtx.features.notebook?.openDoc?.(openDoc?.kind === 'page' ? { kind: 'page', id: openDoc.id } : { kind: 'journal', id: target.date });
-            },
-          });
+          closeDocPreview();
+          await appApi.navigate.open({ kind: 'journal', id: today });
+          toast(`Linked ${entry.name} to today's journal`);
         } else {
           toast(r?.message || 'Could not link file to note');
         }
@@ -613,10 +628,12 @@
     dlBtn.onclick = async () => {
       const r = await polykit.moodle.downloadFile(fileUrl, filename);
       if (r?.success) toast(`Saved ${filename}`);
+      else if (!r?.canceled) toast(r?.message || 'Download failed');
     };
 
     body.innerHTML = `<div style="padding:36px; text-align:center; color:var(--text-tertiary);">Preparing preview for ${esc(filename)}...</div>`;
     const res = resolve ? await resolve() : await polykit.moodle.previewFile({ fileUrl, filename, mimetype });
+    if (run !== previewRun) return;
     if (!res?.success) {
       body.innerHTML = `<div style="color:var(--red); padding:20px;">Preview failed: ${esc(res?.message || 'Unable to load file')}</div>`;
       return;
@@ -653,25 +670,24 @@
     }
   }
 
+  /** Opens the course's notebook in Study Hub, making it the first time. */
   async function openCourseNotebook(course) {
+    const { notes, navigate } = appApi;
     const code = String(course?.shortname || '').trim().toUpperCase();
-    const nbTree = appCtx.features.notebookTree;
-    const nb = appCtx.features.notebook;
-    if (!nbTree || !nb) return;
-    appApi.switchView?.('study');
-    nb.show('notes');
-    await nbTree.refresh();
-    const existing = nbTree.notebooks().find((n) => {
-      const nc = String(n.courseCode || '').trim().toUpperCase();
-      return code && (nc === code || String(n.title || '').toUpperCase().includes(code));
-    });
-    if (existing) return nbTree.activate(existing.id);
-    const title = code ? `${code} ${course.fullname || ''}`.trim().slice(0, 100) : (course?.fullname || 'Course Notes').slice(0, 100);
-    const created = await polykit.notebook.createNode({ kind: 'notebook', parentId: null, title, courseCode: code || null }).catch(() => null);
-    if (created?.success && created.node) {
-      await nbTree.refresh();
-      await nbTree.activate(created.node.id);
-      toast(`Created notebook “${created.node.title}”`);
+    const name = String(course?.fullname || '').trim();
+    const same = (n) => (code
+      ? String(n.courseCode || '').trim().toUpperCase() === code || String(n.title || '').toUpperCase().includes(code)
+      : n.title === name);
+    try {
+      let notebook = (await notes.tree()).find((n) => n.kind === 'notebook' && !n.parentId && same(n));
+      if (!notebook) {
+        const title = (name.toUpperCase().includes(code) ? name : `${code} ${name}`).trim().slice(0, 100) || 'Course Notes';
+        notebook = await notes.create({ kind: 'notebook', title, ...(code ? { courseCode: code } : {}) });
+        toast(`Created notebook “${notebook.title}”`);
+      }
+      await navigate.open({ kind: 'notebook', id: notebook.id });
+    } catch (err) {
+      toast(err?.message || 'Could not open the course notebook');
     }
   }
 

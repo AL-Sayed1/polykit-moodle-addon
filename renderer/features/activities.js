@@ -24,6 +24,17 @@
   // MOODLE HUB: INLINE ACTIVITY PANELS (CHOICE, FEEDBACK, QUESTIONNAIRE, CHECKLIST, OU BLOG)
   // =========================================================================
 
+  /** Runs `send` with the button off, so a second click cannot send it again. */
+  async function sendOnce(btn, busyLabel, send) {
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = busyLabel;
+    const res = await send().catch((err) => ({ success: false, message: err?.message }));
+    btn.disabled = false;
+    btn.textContent = label;
+    return res;
+  }
+
   // Inline Choice renderer
   async function loadChoicePanel(choiceId, cmid, forceChoice = false) {
     const courseId = activeCourseId();
@@ -33,7 +44,7 @@
     box.innerHTML = `<div style="font-size:12px; color:var(--text-tertiary);">Loading choice options...</div>`;
     const res = await polykit.moodle.choiceDetail({ choiceId: Number(choiceId), courseId, force: forceChoice });
     if (!res?.success || !res.choice) {
-      box.innerHTML = `<div style="font-size:12px; color:var(--red);">${esc(res?.message || 'Could not load choice')}</div>`;
+      box.innerHTML = `<div style="font-size:12px; color:var(--text-secondary);">${esc(res?.message || 'Could not load choice')}</div>`;
       return;
     }
     const ch = res.choice;
@@ -72,10 +83,10 @@
         `;
     hydrateMoodleImages(box);
 
-    $(`btn-choice-save-${cmid}`)?.addEventListener('click', async () => {
+    $(`btn-choice-save-${cmid}`)?.addEventListener('click', async (e) => {
       const checked = Array.from(box.querySelectorAll(`input[name="choice-opt-${cmid}"]:checked`)).map((el) => Number(el.value));
       if (!checked.length) return toast('Select an option first');
-      const r = await polykit.moodle.submitChoice({ choiceId: Number(choiceId), responses: checked });
+      const r = await sendOnce(e.currentTarget, 'Saving…', () => polykit.moodle.submitChoice({ choiceId: Number(choiceId), responses: checked }));
       if (r?.success) {
         toast('Choice saved on Moodle');
         await loadChoicePanel(choiceId, cmid, true);
@@ -110,7 +121,7 @@
     box.innerHTML = `<div style="font-size:12px; color:var(--text-tertiary);">Loading feedback details...</div>`;
     const res = await polykit.moodle.feedbackDetail({ feedbackId: Number(feedbackId), courseId, force: forceFb });
     if (!res?.success || !res.feedback) {
-      box.innerHTML = `<div style="font-size:12px; color:var(--red);">${esc(res?.message || 'Could not load feedback')}</div>`;
+      box.innerHTML = `<div style="font-size:12px; color:var(--text-secondary);">${esc(res?.message || 'Could not load feedback')}</div>`;
       return;
     }
     const fb = res.feedback;
@@ -210,20 +221,11 @@
           if (val) payload[it.id] = val;
         }
       }
-      const btn = $(`btn-fb-submit-${cmid}`);
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = 'Submitting...';
-      }
-      const subRes = await polykit.moodle.submitFeedback({ feedbackId: Number(feedbackId), responses: payload });
+      const subRes = await sendOnce($(`btn-fb-submit-${cmid}`), 'Submitting…', () => polykit.moodle.submitFeedback({ feedbackId: Number(feedbackId), responses: payload }));
       if (subRes?.success) {
         toast('Feedback submitted on Moodle');
         await loadFeedbackPanel(feedbackId, cmid, true);
       } else {
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = 'Submit Feedback';
-        }
         toast(subRes?.message || 'Failed to submit feedback');
       }
     });
@@ -238,7 +240,7 @@
     box.innerHTML = `<div style="font-size:12px; color:var(--text-tertiary);">Checking questionnaire status...</div>`;
     const res = await polykit.moodle.questionnaireDetail({ cmid: Number(cmid), courseId, includeQuestions: true, force: forceQ });
     if (!res?.success || !res.questionnaire) {
-      box.innerHTML = `<div style="font-size:12px; color:var(--red);">${esc(res?.message || 'Could not load questionnaire')}</div>`;
+      box.innerHTML = `<div style="font-size:12px; color:var(--text-secondary);">${esc(res?.message || 'Could not load questionnaire')}</div>`;
       return;
     }
     const qn = res.questionnaire;
@@ -346,7 +348,7 @@
       if (!qid || !responses.length) {
         return polykit.moodle.openActivityWindow({ url: qn.webUrl, title: mod?.name || 'Questionnaire', courseId, cmid, modname: 'questionnaire' });
       }
-      const r = await polykit.moodle.submitQuestionnaire({ questionnaireId: qid, responses });
+      const r = await sendOnce($(`btn-qn-submit-${cmid}`), 'Submitting…', () => polykit.moodle.submitQuestionnaire({ questionnaireId: qid, responses }));
       if (r?.success) {
         toast('Questionnaire submitted');
         await renderQuestionnairePanel(cmid, true, sections);
@@ -365,7 +367,7 @@
     box.innerHTML = `<div style="font-size:12px; color:var(--text-tertiary);">Loading checklist progress...</div>`;
     const res = await polykit.moodle.checklistDetail({ cmid: Number(cmid) });
     if (!res?.success || !res.checklist) {
-      box.innerHTML = `<div style="font-size:12px; color:var(--red);">${esc(res?.message || 'Could not load checklist')}</div>`;
+      box.innerHTML = `<div style="font-size:12px; color:var(--text-secondary);">${esc(res?.message || 'Could not load checklist')}</div>`;
       return;
     }
     const cl = res.checklist;
@@ -412,7 +414,9 @@
     $(`btn-cl-refresh-${cmid}`)?.addEventListener('click', () => loadChecklistPanel(cmid));
     box.querySelectorAll('[data-cl-item]').forEach((chk) => {
       chk.onchange = async () => {
+        const boxes = [...box.querySelectorAll('[data-cl-item]')].filter((el) => !el.disabled);
         const checkedIds = Array.from(box.querySelectorAll('[data-cl-item]:checked')).map((el) => Number(el.dataset.clItem));
+        boxes.forEach((el) => { el.disabled = true; }); // each change sends the whole list, so one at a time
         const upd = await polykit.moodle.toggleChecklistItem({
           cmid: Number(cmid),
           checklistId: cl.checklistId,
@@ -423,6 +427,8 @@
           toast(`Checklist updated (${upd.checklist.progressPercent}%)`);
           await loadChecklistPanel(cmid);
         } else {
+          boxes.forEach((el) => { el.disabled = false; });
+          chk.checked = !chk.checked;
           toast(upd?.message || 'Could not update checklist');
         }
       };
@@ -438,7 +444,7 @@
     box.innerHTML = `<div style="font-size:12px; color:var(--text-tertiary);">Loading reflective blog entries...</div>`;
     const res = await polykit.moodle.oublogDetail({ cmid: Number(cmid) });
     if (!res?.success || !res.oublog) {
-      box.innerHTML = `<div style="font-size:12px; color:var(--red);">${esc(res?.message || 'Could not load OU Blog')}</div>`;
+      box.innerHTML = `<div style="font-size:12px; color:var(--text-secondary);">${esc(res?.message || 'Could not load OU Blog')}</div>`;
       return;
     }
     const ob = res.oublog;

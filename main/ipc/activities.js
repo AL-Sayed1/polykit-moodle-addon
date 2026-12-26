@@ -1,15 +1,17 @@
 'use strict';
 
-const os = require('os');
 const { parseChecklistHtml, parseOublogHtml } = require('../services/moodleWebActivities');
+const { USER_AGENT } = require('../services/moodleClient');
+const { read, act } = require('./reply');
+
+const MOODLE_WEB_PARTITION = 'persist:moodle-web';
 
 function register(ctx) {
-  const { app, BrowserWindow, ipcMain, shell, Menu, session, moodleClient, getMainWindow } = ctx;
+  const { BrowserWindow, ipcMain, shell, session, moodleClient, getMainWindow, emit } = ctx;
 
   // =========================================================================
   // Additional Moodle Activities & Authenticated Web Sheet
   // =========================================================================
-  const MOODLE_WEB_PARTITION = 'persist:moodle-web';
   let partitionHardened = false;
 
   function positiveInt(val) {
@@ -57,14 +59,14 @@ function register(ctx) {
       }
     }
     const headers = {
-      'User-Agent': 'PolyKit/2.1',
+      'User-Agent': USER_AGENT,
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     };
     if (cookieHeader) headers.Cookie = cookieHeader;
     if (body !== null && body !== undefined) {
       headers['Content-Type'] = 'application/x-www-form-urlencoded';
     }
-    const res = await fetch(targetUrl, {
+    const res = await moodleClient._fetch(targetUrl, {
       method,
       headers,
       body: body !== null && body !== undefined ? String(body) : undefined,
@@ -112,13 +114,7 @@ function register(ctx) {
     const notifyUpdated = () => {
       if (notified) return;
       notified = true;
-      if (getMainWindow() && !getMainWindow().isDestroyed?.() && getMainWindow().webContents) {
-        getMainWindow().webContents.send('moodle:webSessionUpdated', {
-          courseId: Number(courseId || 0),
-          cmid: Number(cmid || 0),
-          modname: String(modname || ''),
-        });
-      }
+      emit('web-session-updated', { courseId: Number(courseId || 0), cmid: Number(cmid || 0), modname: String(modname || '') });
     };
     actWin.webContents?.on?.('did-navigate', (_e, navUrl) => {
       if (isSameOriginAsMoodle(navUrl) && !/\/login\/|\/auth\/|samlsso/i.test(String(navUrl || ''))) {
@@ -134,47 +130,20 @@ function register(ctx) {
     return { success: true };
   }
 
-  ipcMain.handle('moodle:choiceDetail', async (_, { choiceId, courseId = null, force = false } = {}) => {
-    try {
-      const detail = await moodleClient.getChoiceDetail(choiceId, { courseId, forceRefresh: Boolean(force) });
-      return { success: true, choice: detail };
-    } catch (err) {
-      return { success: false, message: err.message };
-    }
-  });
+  ipcMain.handle('moodle:choiceDetail', (_, { choiceId, courseId = null, force = false } = {}) =>
+    read(() => moodleClient.getChoiceDetail(choiceId, { courseId, forceRefresh: Boolean(force) }).then((choice) => ({ choice }))));
 
-  ipcMain.handle('moodle:submitChoice', async (_, { choiceId, responses = [] } = {}) => {
-    try {
-      return await moodleClient.submitChoiceResponse(choiceId, responses);
-    } catch (err) {
-      return { success: false, message: err.message };
-    }
-  });
+  ipcMain.handle('moodle:submitChoice', (_, { choiceId, responses = [] } = {}) =>
+    act(() => moodleClient.submitChoiceResponse(choiceId, responses)));
 
-  ipcMain.handle('moodle:deleteChoice', async (_, { choiceId, responses = [] } = {}) => {
-    try {
-      return await moodleClient.deleteChoiceResponses(choiceId, responses);
-    } catch (err) {
-      return { success: false, message: err.message };
-    }
-  });
+  ipcMain.handle('moodle:deleteChoice', (_, { choiceId, responses = [] } = {}) =>
+    act(() => moodleClient.deleteChoiceResponses(choiceId, responses)));
 
-  ipcMain.handle('moodle:feedbackDetail', async (_, { feedbackId, courseId = null, force = false } = {}) => {
-    try {
-      const detail = await moodleClient.getFeedbackDetail(feedbackId, { courseId, forceRefresh: Boolean(force) });
-      return { success: true, feedback: detail };
-    } catch (err) {
-      return { success: false, message: err.message };
-    }
-  });
+  ipcMain.handle('moodle:feedbackDetail', (_, { feedbackId, courseId = null, force = false } = {}) =>
+    read(() => moodleClient.getFeedbackDetail(feedbackId, { courseId, forceRefresh: Boolean(force) }).then((feedback) => ({ feedback }))));
 
-  ipcMain.handle('moodle:submitFeedback', async (_, { feedbackId, responses = {} } = {}) => {
-    try {
-      return await moodleClient.submitFeedbackResponses(feedbackId, responses);
-    } catch (err) {
-      return { success: false, message: err.message };
-    }
-  });
+  ipcMain.handle('moodle:submitFeedback', (_, { feedbackId, responses = {} } = {}) =>
+    act(() => moodleClient.submitFeedbackResponses(feedbackId, responses)));
 
   ipcMain.handle('moodle:questionnaireDetail', async (_, { cmid, courseId, includeQuestions = true, force = false } = {}) => {
     try {
@@ -188,13 +157,8 @@ function register(ctx) {
     }
   });
 
-  ipcMain.handle('moodle:submitQuestionnaire', async (_, { questionnaireId, responses = [] } = {}) => {
-    try {
-      return await moodleClient.submitQuestionnaireResponse(questionnaireId, responses);
-    } catch (err) {
-      return { success: false, message: err.message };
-    }
-  });
+  ipcMain.handle('moodle:submitQuestionnaire', (_, { questionnaireId, responses = [] } = {}) =>
+    act(() => moodleClient.submitQuestionnaireResponse(questionnaireId, responses)));
 
   ipcMain.handle('moodle:checklistDetail', async (_, { cmid } = {}) => {
     try {
@@ -281,14 +245,8 @@ function register(ctx) {
     }
   });
 
-  ipcMain.handle('moodle:bbbRooms', async (_, force = false) => {
-    try {
-      const rooms = await moodleClient.getBigBlueButtons(null, Boolean(force));
-      return { success: true, rooms };
-    } catch (err) {
-      return { success: false, message: err.message, rooms: [] };
-    }
-  });
+  ipcMain.handle('moodle:bbbRooms', (_, force = false) =>
+    read(() => moodleClient.getBigBlueButtons(null, Boolean(force)).then((rooms) => ({ rooms })), { rooms: [] }));
 
   ipcMain.handle('moodle:bbbMeetingInfo', async (_, { bigbluebuttonbnId, force = false } = {}) => {
     try {
@@ -302,30 +260,14 @@ function register(ctx) {
     }
   });
 
-  ipcMain.handle('moodle:bbbJoinUrl', async (_, { cmid = 0, bigbluebuttonbnId = null } = {}) => {
-    try {
-      return await moodleClient.getBigBlueButtonJoinUrl(cmid, bigbluebuttonbnId);
-    } catch (err) {
-      return { success: false, message: err.message };
-    }
-  });
+  ipcMain.handle('moodle:bbbJoinUrl', (_, { cmid = 0, bigbluebuttonbnId = null } = {}) =>
+    act(() => moodleClient.getBigBlueButtonJoinUrl(cmid, bigbluebuttonbnId)));
 
-  ipcMain.handle('moodle:bbbRecordings', async (_, { bigbluebuttonbnId, force = false } = {}) => {
-    try {
-      const recordings = await moodleClient.getBigBlueButtonRecordings(bigbluebuttonbnId, Boolean(force));
-      return { success: true, recordings };
-    } catch (err) {
-      return { success: false, message: err.message, recordings: [] };
-    }
-  });
+  ipcMain.handle('moodle:bbbRecordings', (_, { bigbluebuttonbnId, force = false } = {}) =>
+    read(() => moodleClient.getBigBlueButtonRecordings(bigbluebuttonbnId, Boolean(force)).then((recordings) => ({ recordings })), { recordings: [] }));
 
-  ipcMain.handle('moodle:markUrlViewed', async (_, urlId) => {
-    try {
-      return await moodleClient.markUrlViewed(urlId);
-    } catch (err) {
-      return { success: false, message: err?.message || 'Failed to mark URL viewed.' };
-    }
-  });
+  ipcMain.handle('moodle:markUrlViewed', (_, urlId) =>
+    act(() => moodleClient.markUrlViewed(urlId)));
 
   ipcMain.handle('moodle:openActivityWindow', async (_, payload = {}) => {
     try {
@@ -336,4 +278,4 @@ function register(ctx) {
   });
 }
 
-module.exports = { register };
+module.exports = { register, MOODLE_WEB_PARTITION };

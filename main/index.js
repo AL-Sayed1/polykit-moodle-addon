@@ -7,7 +7,7 @@ const { normalizeMoodleUrl, MOODLE_URL_HINT } = require('./services/moodle/moodl
 const { createDataProviders } = require('./services/moodle/dataProviders');
 const { setHtmlParser } = require('./services/htmlLoader');
 const { setAddonParserLookup } = require('./services/moodle/questionParsers');
-const { MoodleClient } = require('./services/moodleClient');
+const { MoodleClient, USER_AGENT } = require('./services/moodleClient');
 const { createConfigStore } = require('./services/configStore');
 const quizBank = require('./quizBank');
 const { moveLegacySignIn } = require('./legacySignIn');
@@ -16,6 +16,28 @@ const ipcContent = require('./ipc/content');
 const ipcAssign = require('./ipc/assign');
 const ipcActivities = require('./ipc/activities');
 const ipcSocial = require('./ipc/social');
+
+const CACHE_FILE = 'coursework_cache.json';
+const TEACHER_ROLE_RE = /teacher|lecturer|professor|instructor|tutor/i;
+const STAGED_DIR = 'staged-uploads';
+
+function inTime(hours) {
+  if (hours < 1) return 'in less than an hour';
+  if (hours < 36) return `in ${Math.round(hours)} hour${Math.round(hours) === 1 ? '' : 's'}`;
+  return `in ${Math.round(hours / 24)} days`;
+}
+
+const isDone = (item) => item.status === 'submitted' || item.status === 'graded';
+
+/** pending, draft, submitted, graded, overdue, or unknown when Moodle could not say. */
+function assignmentStatus(a, nowSec = Date.now() / 1000) {
+  const sub = a?.submission_status;
+  if (!sub) return a?.nosubmissions ? 'pending' : 'unknown';
+  if (String(sub.grading_status).toLowerCase() === 'graded') return 'graded';
+  if (sub.status === 'submitted' || sub.status === 'draft') return sub.status;
+  const due = Number(a.effective_duedate || a.duedate || 0);
+  return due && due < nowSec ? 'overdue' : 'pending';
+}
 
 function normalizeFileUrl(rawUrl) {
   try {
@@ -127,7 +149,7 @@ function activate(api) {
     listCourseFiles: async (courseId, forceRefresh = false) => client.getCourseContents(stripCoursePrefix(courseId), Boolean(forceRefresh)),
     buildDownloadRequest: (fileRef) => ({
       url: client.buildAuthedFileUrl(fileRef?.fileurl || fileRef?.url || ''),
-      headers: { 'User-Agent': 'PolyKit/4.0 (Moodle Addon)' },
+      headers: { 'User-Agent': USER_AGENT },
     }),
     fetchDataUrl: async (fileRef) => client.fetchImageAsDataUrl(fileRef?.fileurl || fileRef?.url || fileRef),
   });
@@ -151,19 +173,15 @@ function activate(api) {
     id: 'assignments',
     check: async ({ nowSec, thresholdsHours }) => {
       if (!client.isAuthenticated) return [];
-      const cached = api.data.readJson('coursework_cache.json', {}) || {};
+      const cached = api.data.readJson(CACHE_FILE, {}) || {};
       const out = [];
       for (const a of Array.isArray(cached.assignments) ? cached.assignments : []) {
-        const due = Number(a.duedate || a.dueAt || 0);
-        if (!due || due <= nowSec || a.status === 'submitted') continue;
+        const due = Number(a.effective_duedate || a.duedate || 0);
+        if (!due || due <= nowSec || isDone(a)) continue;
         const hoursLeft = (due - nowSec) / 3600;
         const match = thresholdsHours.find((th) => hoursLeft <= th);
         if (!match) continue;
-        out.push({
-          key: `assign:${a.id}:${match}`,
-          title: `Due in ${hoursLeft.toFixed(1)}h`,
-          body: `${a.courseCode || a.course_shortname || 'Course'}: ${a.title || a.name}`,
-        });
+        out.push({ key: `assign:${a.id}:${match}`, title: `Due ${inTime(hoursLeft)}`, body: `${a.course_shortname || 'Moodle'}: ${a.name}` });
       }
       return out;
     },
@@ -173,19 +191,15 @@ function activate(api) {
     id: 'quizzes',
     check: async ({ nowSec, thresholdsHours }) => {
       if (!client.isAuthenticated) return [];
-      const cached = api.data.readJson('coursework_cache.json', {}) || {};
+      const cached = api.data.readJson(CACHE_FILE, {}) || {};
       const out = [];
       for (const q of Array.isArray(cached.assessments) ? cached.assessments : []) {
-        const close = Number(q.timeclose || q.closeAt || 0);
-        if (!close || close <= nowSec) continue;
+        const close = Number(q.timeclose || 0);
+        if (!close || close <= nowSec || isDone(q)) continue;
         const hoursLeft = (close - nowSec) / 3600;
         const match = thresholdsHours.find((th) => hoursLeft <= th);
         if (!match) continue;
-        out.push({
-          key: `quiz:${q.id}:${match}`,
-          title: `Quiz closes in ${hoursLeft.toFixed(1)}h`,
-          body: `${q.courseCode || q.course_shortname || 'Quiz'}: ${q.title || q.name}`,
-        });
+        out.push({ key: `quiz:${q.id}:${match}`, title: `Quiz closes ${inTime(hoursLeft)}`, body: `${q.course_shortname || 'Moodle'}: ${q.name}` });
       }
       return out;
     },
@@ -224,52 +238,43 @@ function activate(api) {
     },
   });
 
-  // Clear credentials & cached state on sign-out.
-  api.onSignOut(() => {
+  /** Forgets the account and everything saved for it, the Moodle website's own cookies included. */
+  async function signOut() {
+    client.logout();
     stateStore.clear();
     client.reloadConfig();
-    api.data.deleteFile('coursework_cache.json');
+    api.data.deleteFile(CACHE_FILE);
     api.emit('auth-changed', { authenticated: false, baseUrl: '', userInfo: null });
-  });
+    await api.electron?.session?.fromPartition?.(ipcActivities.MOODLE_WEB_PARTITION)?.clearStorageData?.();
+  }
+  api.onSignOut(signOut);
 
-  // Wire all v3.1.0 Moodle IPC modules onto addon IPC (skipping unified handlers registered below).
-  const unifiedKeys = new Set(['status', 'logout', 'cached', 'saveLogin', 'sync']);
-  const registeredIpcKeys = new Set();
-  const ipcBridge = {
-    handle(channel, handler) {
-      const key = String(channel || '').replace(/^moodle:/, '');
-      if (!key || unifiedKeys.has(key) || registeredIpcKeys.has(key)) return;
-      registeredIpcKeys.add(key);
-      api.ipc.handle(key, (...args) => handler({}, ...args));
-    },
-  };
   const electronMod = api.electron || {};
-  const getMainWin = () => electronMod.BrowserWindow?.getAllWindows?.()?.[0] || null;
   const ipcCtx = {
-    app: electronMod.app || { getPath: () => api.dataDir || process.cwd() },
+    // The ipc modules name their channels "moodle:<name>"; the addon's own namespace already says "moodle".
+    ipcMain: { handle: (channel, handler) => api.ipc.handle(channel.replace(/^moodle:/, ''), (...args) => handler({}, ...args)) },
     BrowserWindow: electronMod.BrowserWindow,
-    ipcMain: ipcBridge,
     dialog: electronMod.dialog,
     shell: electronMod.shell,
-    Menu: electronMod.Menu,
     session: electronMod.session,
-    Notification: electronMod.Notification,
-    store: stateStore,
     moodleClient: client,
-    downloads: api.downloads || null,
-    downloadManager: null,
-    offlineVault: null,
-    confinement: api.downloads?.toAssetUrl
-      ? { toAssetUrl: (p) => api.downloads.toAssetUrl(p), isPathInsideAllowedRoots: () => true }
-      : null,
-    getMainWindow: getMainWin,
-    notifier: null,
+    downloads: api.downloads,
+    stagedDir: path.join(api.dataDir, STAGED_DIR),
+    getMainWindow: () => electronMod.BrowserWindow?.getAllWindows?.()?.[0] || null,
+    emit: (name, payload) => api.emit(name, payload),
+    /** Work was saved or handed in: Today, the calendar and the AI tools read the synced copy, so it changes too. */
+    onSubmissionChanged(assignId, status) {
+      const payload = api.data.readJson(CACHE_FILE, null);
+      const hit = payload?.assignments?.find((a) => Number(a.id) === Number(assignId));
+      if (!hit || !status) return;
+      hit.submission_status = status;
+      hit.status = assignmentStatus(hit);
+      api.data.writeJson(CACHE_FILE, payload);
+      api.emit('coursework-updated', payload);
+    },
   };
-  for (const mod of [ipcCore, ipcContent, ipcAssign, ipcActivities, ipcSocial]) {
-    mod.register(ipcCtx);
-  }
+  for (const mod of [ipcCore, ipcContent, ipcAssign, ipcActivities, ipcSocial]) mod.register(ipcCtx);
 
-  // Unified addon IPC endpoints invoked by renderer/main.js.
   api.ipc.handle('status', () => {
     client.reloadConfig();
     const s = stateStore.get();
@@ -300,94 +305,110 @@ function activate(api) {
     }
   });
 
-  api.ipc.handle('logout', () => {
-    client.logout();
-    api.data.deleteFile('coursework_cache.json');
-    api.emit('auth-changed', { authenticated: false, baseUrl: '', userInfo: null });
+  api.ipc.handle('logout', async () => {
+    await signOut();
     return { success: true };
   });
 
-  api.ipc.handle('cached', () => ({
-    success: true,
-    data: api.data.readJson('coursework_cache.json', {}) || {},
-  }));
+  api.ipc.handle('cached', () => ({ success: true, data: api.data.readJson(CACHE_FILE, {}) || {} }));
 
-  api.ipc.handle('sync', async (opts = {}) => {
-    if (!client.isAuthenticated) return { success: false, message: 'Not signed in to Moodle.' };
-    const force = Boolean(opts?.force);
-    const [courses, assignments, quizzes, grades, announcements, updates] = await Promise.all([
-      client.getCourses(force).catch(() => []),
-      client.getAssignments({ includeStatus: true, forceRefresh: force }).catch(() => []),
-      client.getQuizzes(null, force).catch(() => []),
-      client.getGrades(force).catch(() => []),
-      client.getAnnouncements(15, force).catch(() => []),
-      client.getRecentUpdates({ forceRefresh: force }).then((r) => r?.updates || []).catch(() => []),
+  async function runSync(force) {
+    const { token } = stateStore.get();
+    // Without the course list there is nothing to sync, so a failure here leaves the last sync as it was.
+    const courses = await client.getCourses(force);
+    const prev = api.data.readJson(CACHE_FILE, {}) || {};
+    let missed = 0;
+    /** Keeps what the last sync had for a part Moodle could not be asked about now. A part the site refuses is empty. */
+    const orKeep = async (promise, kept) => {
+      try {
+        return await promise;
+      } catch (err) {
+        if (err?.code === 'expired') throw err;
+        if (err?.code === 'refused') return [];
+        missed += 1;
+        return Array.isArray(kept) ? kept : [];
+      }
+    };
+    const ofCourse = (list, id) => (list || []).filter((x) => String(x.courseId) === String(id));
+
+    const [assignments, quizzes, grades, announcements, updates, messages] = await Promise.all([
+      orKeep(client.getAssignments({ includeStatus: true, forceRefresh: force }), prev.assignments),
+      orKeep(client.getQuizzes(null, force), prev.assessments),
+      orKeep(client.getGrades(force), prev.grades),
+      orKeep(client.getAnnouncements(15, force), prev.announcements),
+      orKeep(client.getRecentUpdates({ forceRefresh: force }).then((r) => r.updates), prev.updates),
+      orKeep(client.getNotificationsAndMessages(force).then((r) => (r.conversations || []).map((c) => ({
+        id: c.id,
+        title: c.name || (c.members || []).map((m) => m.fullname).filter(Boolean).join(', '),
+        unreadCount: Number(c.unreadcount || 0),
+        lastText: c.messages?.[0]?.text || '',
+        updatedAt: Number(c.messages?.[0]?.timecreated || 0),
+      }))), prev.messages),
     ]);
+
+    // Quizzes that can be taken now: one that is done needs no reminder.
+    const nowSec = Date.now() / 1000;
+    const prevQuiz = new Map((prev.assessments || []).map((q) => [String(q.id), q]));
+    const assessments = [];
+    for (const q of quizzes) {
+      const open = q.timeclose > nowSec && !(q.timeopen > nowSec);
+      const found = open ? await orKeep(client.getQuizAttempts(q.id, force).then((r) => r.attempts), null) : null;
+      const finished = found ? found.filter((a) => a.state === 'finished').length : 0;
+      const old = prevQuiz.get(String(q.id));
+      assessments.push(found?.length || !old?.status
+        ? { ...q, attemptsCount: found ? found.length : 0, status: finished ? 'submitted' : open ? 'pending' : 'unknown' }
+        : { ...q, attemptsCount: old.attemptsCount || 0, status: old.status });
+    }
+
+    // Every course, one request at a time (the client spaces them out), so search and the AI tools miss none.
     const materials = [];
     const teachers = [];
-    const teacherRoleRe = /teacher|lecturer|professor|instructor|tutor/i;
-    // Every course, one request at a time (the client spaces them out), so search and the AI tools miss none.
-    for (const c of Array.isArray(courses) ? courses : []) {
-      try {
-        const secs = await client.getCourseContents(c.id, false);
-        for (const sec of secs || []) {
-          for (const mod of sec.modules || []) {
-            if (mod.modname === 'resource' || mod.modname === 'folder' || (mod.files || []).length) {
-              materials.push({
-                id: mod.id,
-                courseId: c.id,
-                courseCode: c.shortname || c.code || '',
-                section: sec.name || '',
-                name: mod.name || '',
-                modname: mod.modname || '',
-                files: (mod.files || []).map((f) => ({ filename: f.filename, fileurl: f.fileurl, mimetype: f.mimetype || '', filesize: f.filesize || 0 })),
-              });
-            }
-          }
-        }
-      } catch {}
-      try {
-        const participants = await client.getCourseParticipants(c.id, false);
-        for (const u of Array.isArray(participants) ? participants : []) {
-          const roles = Array.isArray(u.roles) ? u.roles.map((r) => String(r?.shortname || r?.name || r || '')) : [];
-          const matchedRole = roles.find((r) => teacherRoleRe.test(r));
-          if (!matchedRole) continue;
-          teachers.push({
-            courseId: String(c.id),
-            courseCode: c.shortname || c.code || '',
-            name: u.fullname || 'Teacher',
-            role: matchedRole,
-            email: String(u.email || '').trim(),
-          });
-        }
-      } catch {}
+    for (const c of courses) {
+      const own = { courseId: String(c.id), courseCode: c.shortname || '' };
+      materials.push(...await orKeep(client.getCourseContents(c.id, force).then((sections) => sections.flatMap((sec) => (sec.modules || [])
+        .filter((mod) => mod.modname === 'resource' || mod.modname === 'folder' || mod.files?.length)
+        .map((mod) => ({
+          ...own,
+          id: mod.id,
+          section: sec.name || '',
+          name: mod.name || '',
+          modname: mod.modname || '',
+          files: (mod.files || []).map((f) => ({ filename: f.filename, fileurl: f.fileurl, mimetype: f.mimetype || '', filesize: f.filesize || 0 })),
+        })))), ofCourse(prev.materials, c.id)));
+      teachers.push(...await orKeep(client.getCourseParticipants(c.id, false).then((people) => people
+        .filter((u) => u.roles.some((r) => TEACHER_ROLE_RE.test(r)))
+        .map((u) => ({ ...own, name: u.fullname, role: u.role_names?.[0] || 'Teacher', email: String(u.email || '').trim() }))), ofCourse(prev.teachers, c.id)));
     }
-    const nowSec = Math.floor(Date.now() / 1000);
-    const normalizedAssignments = (Array.isArray(assignments) ? assignments : []).map((a) => {
-      const subStatus = String(a?.submission_status?.status || '').toLowerCase();
-      const gradeStatus = String(a?.submission_status?.grading_status || '').toLowerCase();
-      const due = Number(a?.duedate || a?.dueAt || 0);
-      let status = 'pending';
-      if (gradeStatus === 'graded') status = 'graded';
-      else if (subStatus === 'submitted') status = 'submitted';
-      else if (subStatus === 'draft') status = 'draft';
-      else if (due > 0 && due < nowSec) status = 'overdue';
-      return { ...a, status };
-    });
+
+    if (stateStore.get().token !== token) throw new Error('The Moodle account changed while syncing.');
     const payload = {
       syncedAt: new Date().toISOString(),
-      courses: Array.isArray(courses) ? courses : [],
-      assignments: normalizedAssignments,
-      assessments: Array.isArray(quizzes) ? quizzes : [],
-      grades: Array.isArray(grades) ? grades : [],
-      announcements: Array.isArray(announcements) ? announcements : [],
-      updates: Array.isArray(updates) ? updates : [],
+      courses,
+      assignments: assignments.map((a) => ({ ...a, status: assignmentStatus(a) })),
+      assessments,
+      grades,
+      announcements,
+      updates,
+      messages,
       materials,
       teachers,
     };
-    api.data.writeJson('coursework_cache.json', payload);
+    api.data.writeJson(CACHE_FILE, payload);
+    client.flushDiskCache();
     api.emit('coursework-updated', payload);
-    return { success: true, data: payload };
+    return { success: true, data: payload, ...(missed ? { partial: true, message: 'Moodle did not answer for everything, so some pages show the last sync.' } : {}) };
+  }
+
+  let syncing = null;
+  api.ipc.handle('sync', async (opts = {}) => {
+    if (!client.isAuthenticated) return { success: false, message: 'Not signed in to Moodle.' };
+    // A second request while one runs gets the same answer, instead of asking Moodle for everything twice.
+    syncing = syncing || runSync(Boolean(opts?.force)).finally(() => { syncing = null; });
+    try {
+      return await syncing;
+    } catch (err) {
+      return { success: false, tokenExpired: err?.code === 'expired', message: err?.message || 'Moodle sync failed.' };
+    }
   });
 }
 

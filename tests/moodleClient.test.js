@@ -18,19 +18,7 @@ const { readStale } = require('../main/services/moodle/staleCache');
 const { setHtmlParser } = require('../main/services/htmlLoader');
 const { MoodleClient } = require('../main/services/moodleClient');
 const { createConfigStore } = require('../main/services/configStore');
-
-function installTestHtmlParser() {
-  setHtmlParser((html) => {
-    const raw = String(html || '');
-    const stripped = raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-    const sel = { text: () => stripped, remove: () => sel, each: () => sel, replaceWith: () => sel };
-    const $ = () => sel;
-    $.root = () => sel;
-    $.text = () => stripped;
-    $.html = () => raw;
-    return $;
-  });
-}
+const { installTestHtmlParser } = require('./htmlParser');
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -406,8 +394,9 @@ test('MoodleClient.getRecentUpdates and getUserBadges map updates and badges cle
             {
               contextlevel: 'module',
               id: 55,
-              updates: [{ name: 'content', timeupdated: 1796000000 }],
+              updates: [{ name: 'content', timeupdated: 1796000000 }, { name: 'gradeitems', timeupdated: 1796000001 }],
             },
+            { contextlevel: 'module', id: 56, updates: [{ name: 'configuration', timeupdated: 1796000002 }] },
           ],
         };
       }
@@ -419,12 +408,12 @@ test('MoodleClient.getRecentUpdates and getUserBadges map updates and badges cle
       return origCall(fn, params);
     };
 
-    await client.getCourseContents(701);
+    // Nothing was opened before: the names are still there, and an activity hidden from the student is left out.
     const upd = await client.getRecentUpdates({ sinceTs: 1795900000 });
     assert.equal(upd.updates.length, 1);
     assert.equal(upd.updates[0].module_name, 'Week 1 Slides');
     assert.equal(upd.updates[0].course_shortname, 'IT6011');
-    assert.deepEqual(upd.updates[0].kinds, ['content']);
+    assert.deepEqual(upd.updates[0].kinds, ['New content', 'Grade']);
 
     const badges = await client.getUserBadges();
     assert.equal(badges.length, 1);

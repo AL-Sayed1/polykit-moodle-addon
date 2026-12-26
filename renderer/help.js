@@ -36,7 +36,8 @@
           ['chart', 'Course Grades', 'The full grade breakdown for this course, item by item, with the total.'],
         ]],
         ['table', ['On an item', 'What it does'], [
-          ['{ui:Preview}', 'Opens the file in PolyKit. PDFs and pictures show inline, and text and code files show as text.'],
+          ['{ui:Read}', 'Opens a PDF, Word or PowerPoint file in the document reader, where you can highlight it, write on it and cite it in your notes. Assignment files and documents linked in posts open there too.'],
+          ['{ui:Preview}', 'Shows other files, such as pictures and code, inside PolyKit.'],
           ['{ui:Download}', 'Saves the file where you choose.'],
           ['{ui:Read In-App}', 'Reads a Moodle page without leaving PolyKit. Books get {ui:Read Book In-App} with a button per chapter.'],
           ['{ui:Mark as done}', 'Ticks an activity off on Moodle. Items Moodle ticks for you show **To do** or **✓ Done** instead.'],
@@ -46,8 +47,8 @@
         ['p', 'Many other activities work in PolyKit too, such as choices ({ui:View / Vote}), feedback, checklists, H5P, and live classes with {ui:Join Live Class ↗} and {ui:Recorded Lectures}. Anything locked shows a 🔒 line saying why.'],
       ] },
       { id: 'preview', title: 'Preview and keep what you read', blocks: [
-        ['p', 'The preview opens over your course. For Word, PowerPoint and Excel files it offers {ui:Open in Default App ↗}, so the file opens in your own Office app.'],
-        ['p', 'Press {ui:+ Add to Note} in the preview to link the file into the note you have open, or into today\'s journal. {ui:Course Notebook} in the course header opens the notebook for that course in Study Hub, and makes one the first time.'],
+        ['p', 'Documents open over your course; close the reader and you are back where you were. Highlight a passage or drag a box around a figure, then add it to a note with a link back to the page. For Excel and other files the preview offers {ui:Open in Default App ↗}.'],
+        ['p', 'For pictures and other files, {ui:+ Add to Journal} in the preview links the file into today\'s journal. {ui:Course Notebook} in the course header opens the notebook for that course in Study Hub, and makes one the first time.'],
         ['tip', 'If you keep the course offline, previews open straight from your computer with no download. See [[offline-vault]].'],
       ] },
       { id: 'talk', title: 'Forums and messages', blocks: [
@@ -87,7 +88,7 @@
         ['p', 'Click an assignment to see its status, due date and grade, the brief, and any starter files or rubrics with a {ui:Download} button. Files you already saved on Moodle are listed under **Saved on Moodle**, and your lecturer\'s comments appear under **Instructor Feedback**.'],
         ['table', ['Status', 'Means'], [
           ['**Not Submitted**', 'Nothing handed in yet. In red with the time left when it is due within 48 hours, or **Overdue**.'],
-          ['**Draft Saved**', 'Your work is on Moodle as a draft, not yet submitted.'],
+          ['**Draft**', 'Your work is on Moodle as a draft, not yet submitted.'],
           ['**Submitted**', 'Handed in for grading.'],
           ['**Graded**', 'Marked, with the grade shown.'],
           ['**Info Only**', 'This item does not take submissions.'],
@@ -95,10 +96,10 @@
       ] },
       { id: 'submit', title: 'Hand in your work', blocks: [
         ['steps', [
-          'In the **Direct Submission Workspace**, drag files onto the box, or press {ui:Choose Files...}. They are staged on your computer and nothing is sent yet. Press ✕ to unstage one.',
-          'If the assignment wants typed text, open **Online Text Response (Optional)** and write it there.',
-          'Press {ui:Save Draft to Moodle} to upload what you staged as a draft on Moodle. The status becomes **Draft Saved**.',
-          'When you are ready, press {ui:Submit for Grading...}. Read the summary, tick the statement that this is your own work, and press {ui:Submit Assignment}.',
+          'Under **Your Submission**, drag files onto the page, or press {ui:Choose Files…}. They are staged on your computer and nothing is sent yet. Press ✕ to unstage one.',
+          'If the assignment wants typed text, write it under **Written Answer**.',
+          'Press {ui:Save Draft to Moodle} to upload what you staged as a draft on Moodle. The status becomes **Draft**. An assignment without drafts has no such button.',
+          'When you are ready, press {ui:Submit for Grading…}. Read the summary, tick the statement that this is your own work, and press {ui:Submit Assignment}.',
         ]],
         ['p', 'If you staged files without saving a draft, {ui:Submit Assignment} uploads them as a draft first, then submits.'],
         ['warn', 'Staged files and typed text only live in PolyKit until you save a draft. If you quit before then, stage them again.', 'Save a draft early'],

@@ -27,7 +27,7 @@
   function openMessageUserSheet({ userId, fullname, role = '' } = {}) {
     pendingMessageRecipient = { userId: Number(userId), fullname: fullname || 'User' };
     if ($('msg-user-recipient')) $('msg-user-recipient').textContent = `Message ${pendingMessageRecipient.fullname}`;
-    if ($('msg-user-meta')) $('msg-user-meta').textContent = role ? role : `Moodle User #${pendingMessageRecipient.userId}`;
+    if ($('msg-user-meta')) $('msg-user-meta').textContent = role;
     if ($('msg-user-text')) $('msg-user-text').value = '';
     $('msg-user-error')?.classList.add('hidden');
     $('message-user-sheet')?.classList.remove('hidden');
@@ -62,7 +62,8 @@
     btn.disabled = true;
     btn.textContent = 'Sending...';
     errEl?.classList.add('hidden');
-    const r = await polykit.moodle.sendInstantMessage(pendingMessageRecipient.userId, txt);
+    const r = await polykit.moodle.sendInstantMessage({ userId: pendingMessageRecipient.userId, text: txt })
+      .catch((err) => ({ success: false, message: err?.message }));
     btn.disabled = false;
     btn.textContent = 'Send Message';
     if (r?.success) {
@@ -101,25 +102,38 @@
   }
 
 
+  let inboxLoadedAt = 0;
+  const INBOX_FRESH_MS = 60 * 1000;
+
+  /** New messages arrive while PolyKit is open, so opening the inbox again asks Moodle, behind what is shown. */
+  async function refreshInboxQuietly() {
+    inboxLoadedAt = Date.now();
+    const before = JSON.stringify(state.notifications);
+    const res = await polykit.moodle.notifications(true).catch(() => null); // the saved inbox stays on screen
+    if (!res?.success || JSON.stringify(res.data) === before) return;
+    state.notifications = res.data || {};
+    const open = state.moodleTab === 'inbox' && $('inbox-container')?.offsetParent;
+    if (open && !$('inbox-reply-input')?.value.trim() && !$('inbox-container').contains(document.activeElement)) loadInboxTab();
+  }
+
   async function loadInboxTab(force = false) {
     const box = $('inbox-container');
     let data = state.notifications;
-    if (!force && data && state.stale.delete('notifications')) {
-      polykit.moodle.notifications(false).then((res) => {
-        if (!res?.success) return;
-        state.notifications = res.data || {};
-        if (state.view === 'moodle' && state.moodleTab === 'inbox') loadInboxTab();
-      }).catch(() => {});
-    }
     if (force || !data) {
-      box.innerHTML = `<div style="padding:26px; color:var(--text-tertiary);">Loading Moodle notifications &amp; messages...</div>`;
-      const res = await polykit.moodle.notifications(force);
+      box.innerHTML = '<div class="moodle-list-note">Loading your messages…</div>';
+      const res = await polykit.moodle.notifications(force).catch((err) => ({ success: false, message: err?.message }));
       if (!res?.success) {
-        box.innerHTML = `<div style="padding:26px;"><div class="card">${esc(res?.message || 'Could not load inbox.')}</div></div>`;
+        box.innerHTML = `<div class="moodle-list-note">${esc(res?.message || 'Could not load your messages.')}</div>
+          <div class="moodle-list-note"><button type="button" class="btn btn-sm">Try Again</button></div>`;
+        box.querySelector('button').onclick = () => loadInboxTab(true);
         return;
       }
+      if (force && res.stale) toast(res.message);
       data = res.data || {};
       state.notifications = data;
+      inboxLoadedAt = Date.now();
+    } else if (Date.now() - inboxLoadedAt > INBOX_FRESH_MS) {
+      refreshInboxQuietly();
     }
     const notifs = data.notifications || [];
     const convos = data.conversations || [];
@@ -189,15 +203,6 @@
         return;
       }
 
-      const q = (state.inboxSearch || '').trim().toLowerCase();
-      const filteredConvos = q
-        ? convos.filter((c) => {
-            const name = getConversationDisplayName(c).toLowerCase();
-            const preview = String(c.messages?.[0]?.text || '').toLowerCase();
-            return name.includes(q) || preview.includes(q);
-          })
-        : convos;
-
       box.innerHTML = `
         <div style="padding:14px 22px; border-bottom:1px solid var(--border-hairline); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:var(--bg-card);">
           <div class="wrap-flex" style="gap:6px;">
@@ -214,27 +219,7 @@
                 <button type="button" class="btn btn-ghost btn-xs moodle-collapse-btn" id="btn-moodle-inbox-collapse" title="Collapse messages sidebar" aria-label="Collapse messages sidebar"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="15 9 12 12 15 15"/></svg></button>
               </div>
             </div>
-            <div class="split-list-scroll" id="inbox-convo-list">
-              ${
-                filteredConvos.length
-                  ? filteredConvos
-                      .map((c) => {
-                        const displayName = getConversationDisplayName(c);
-                        return `
-                        <div class="master-item ${Number(c.id) === Number(state.selectedConversationId) ? 'selected' : ''}" data-conv-id="${c.id}">
-                          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                            <strong class="inbox-conv-title" style="font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(displayName)}</strong>
-                            ${c.unreadcount > 0 ? `<span class="pill pill-upcoming mono">${c.unreadcount}</span>` : ''}
-                          </div>
-                          ${c.subname ? `<div style="font-size:10.5px; color:var(--text-secondary); margin-top:1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(c.subname)}</div>` : ''}
-                          <div style="font-size:11.5px; color:var(--text-tertiary); margin-top:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(safeText(c.messages?.[0]?.text, 'No messages'))}</div>
-                        </div>
-                      `;
-                      })
-                      .join('')
-                  : `<div style="padding:20px; text-align:center; color:var(--text-tertiary);">${convos.length ? 'No matching conversations.' : 'No conversations yet.'}</div>`
-              }
-            </div>
+            <div class="split-list-scroll" id="inbox-convo-list"></div>
             <div class="split-resizer" id="moodle-inbox-resizer" title="Drag to resize · Double-click to reset"></div>
           </div>
           <button type="button" class="btn btn-xs moodle-courses-expand-btn hidden" id="btn-moodle-inbox-expand" title="Expand messages sidebar">Messages ⟩</button>
@@ -307,7 +292,8 @@
         if (!tPane) return;
         tPane.innerHTML = `<div style="padding:36px; color:var(--text-tertiary);">Loading conversation...</div>`;
         const convMeta = convos.find((c) => Number(c.id) === Number(convId));
-        const res = await polykit.moodle.conversationMessages(convId, tForce);
+        const res = await polykit.moodle.conversationMessages(convId, tForce).catch((err) => ({ success: false, message: err?.message }));
+        if (!tPane.isConnected || state.selectedConversationId !== Number(convId)) return; // another one was opened
         let msgs = res?.success ? res.messages || [] : null;
         if (!res?.success) {
           if (convMeta?.messages?.length) {
@@ -330,9 +316,11 @@
         }
         const threadTitle = getConversationDisplayName(convMeta, res?.members);
         if (convMeta && convMeta.unreadcount > 0) {
-          polykit.moodle.markConversationRead(convId).then(() => {
+          polykit.moodle.markConversationRead(convId).then((r) => {
+            if (!r?.success) return;
             convMeta.unreadcount = 0;
-          });
+            renderConvoList();
+          }).catch(() => {}); // it stays unread and is marked the next time it is opened
         }
         tPane.innerHTML = `
           <div style="padding:12px 18px; border-bottom:1px solid var(--border-hairline); background:var(--bg-card); font-weight:700; font-size:14px;">
@@ -363,15 +351,22 @@
         const sc = $('inbox-msgs-scroll');
         if (sc) sc.scrollTop = sc.scrollHeight;
         const sendReply = async () => {
-          const inp = $('inbox-reply-input');
-          const txt = inp?.value?.trim();
-          if (!txt) return;
-          $('btn-inbox-send').disabled = true;
-          const r = await polykit.moodle.sendConversationMessage(convId, txt);
-          $('btn-inbox-send').disabled = false;
+          const inp = tPane.querySelector('#inbox-reply-input');
+          const btn = tPane.querySelector('#btn-inbox-send');
+          const txt = inp.value.trim();
+          if (!txt || btn.disabled) return; // Enter twice must not send it twice
+          btn.disabled = true;
+          const r = await polykit.moodle.sendConversationMessage({ conversationId: convId, text: txt })
+            .catch((err) => ({ success: false, message: err?.message }));
+          btn.disabled = false;
           if (r?.success) {
             inp.value = '';
-            await loadThread(convId, true);
+            if (convMeta) convMeta.messages = [{ text: txt }];
+            renderConvoList();
+            if (inp.isConnected) {
+              await loadThread(convId, true);
+              $('inbox-reply-input')?.focus();
+            }
           } else {
             toast(r?.message || 'Could not send message');
           }
@@ -385,9 +380,7 @@
         });
       };
 
-      box.querySelectorAll('[data-conv-id]').forEach((el) => {
-        el.onclick = () => loadThread(Number(el.dataset.convId), false);
-      });
+      renderConvoList();
       if (state.selectedConversationId) {
         await loadThread(state.selectedConversationId, force);
       }
@@ -399,11 +392,13 @@
   async function renderCourseParticipantsTab(tab, body, courseId, forceRefresh) {
     body.innerHTML = `<div style="color:var(--text-tertiary); padding-top:20px;">Loading class roster...</div>`;
     const pRes = await polykit.moodle.courseParticipants(courseId, forceRefresh);
+    if (!body.isConnected) return; // another tab was opened meanwhile
     if (!pRes?.success) {
-      body.innerHTML = `<div style="color:var(--red);">${esc(pRes?.message || 'Failed to load participants.')}</div>`;
+      body.innerHTML = `<div class="moodle-list-note">${esc(pRes?.message || 'Could not load the participants.')}</div>`;
       return;
     }
     const people = pRes.participants || [];
+    const rolesOf = (u) => (u.role_names?.length ? u.role_names : ['Student']).join(', ');
     body.innerHTML = `
         <div class="row-flex" style="margin-bottom:12px;">
           <input type="text" id="ws-part-search" class="input" placeholder="Filter ${people.length} participants by name or role..." style="max-width:340px;" />
@@ -413,7 +408,7 @@
 
     const renderRoster = () => {
       const q = ($('ws-part-search')?.value || '').trim().toLowerCase();
-      const filtered = people.filter((u) => !q || `${u.fullname} ${u.roles.join(' ')}`.toLowerCase().includes(q));
+      const filtered = people.filter((u) => !q || `${u.fullname} ${rolesOf(u)}`.toLowerCase().includes(q));
       $('ws-part-list').innerHTML = filtered.length
         ? filtered
             .map(
@@ -422,10 +417,10 @@
                   <div style="min-width:0; flex:1;">
                     <div style="font-weight:600;">${esc(u.fullname)}</div>
                     <div class="mono" style="font-size:10.5px; color:var(--text-tertiary);">
-                      ${u.roles.length ? esc(u.roles.join(', ')) : 'Student'}${u.email ? ` · ${esc(u.email)}` : ''}
+                      ${esc(rolesOf(u))}${u.email ? ` · ${esc(u.email)}` : ''}
                     </div>
                   </div>
-                  <button type="button" class="btn btn-xs" data-msg-uid="${u.id}" data-msg-name="${esc(u.fullname)}" data-msg-role="${esc(u.roles.join(', ') || 'Student')}">Message</button>
+                  <button type="button" class="btn btn-xs" data-msg-uid="${u.id}" data-msg-name="${esc(u.fullname)}" data-msg-role="${esc(rolesOf(u))}">Message</button>
                 </div>
               `
             )

@@ -15,8 +15,19 @@ const { STALE_KEEP_MS, isStaleRead } = require('./moodle/staleCache');
 const { MOODLE_URL_HINT, normalizeMoodleUrl, discoverMoodleSite } = require('./moodle/moodleUrl');
 const { APP_VERSION } = require('./appVersion');
 const { parseCourseGrades } = require('./moodle/gradeHelpers');
-const { parseSubmissionStatus, applyExtensionDueDate } = require('./moodle/submissionHelpers');
+const {
+  parseSubmissionStatus,
+  applyExtensionDueDate,
+  parseSubmissionRules,
+  checkFilesAgainstRules,
+  warningText,
+  plainTextToHtml,
+  withTimeLeft,
+} = require('./moodle/submissionHelpers');
 
+const ROLE_NAMES = { editingteacher: 'Teacher', teacher: 'Teaching assistant', manager: 'Manager', coursecreator: 'Course creator', student: 'Student' };
+/** A role as people read it: the name the site gave it, or a plain word for Moodle's own role codes. */
+const roleName = (r) => String(r?.name || '').trim() || ROLE_NAMES[r?.shortname] || String(r?.shortname || '');
 const USER_AGENT = `PolyKit/${APP_VERSION}`;
 
 const { DEFAULT_MOODLE_URL, createConfigStore } = defaultConfigStore;
@@ -25,12 +36,37 @@ const IMAGE_DISK_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours for static cour
 const CACHE_SCHEMA_VERSION = 4;
 const DEFAULT_MIN_REQUEST_INTERVAL_MS = process.env.POLYKIT_MOCK_REWRITE_MAP ? 0 : 250;
 
+const REQUEST_TIMEOUT_MS = 45000;
+const UPLOAD_TIMEOUT_MS = 15 * 60 * 1000;
+const EXPIRED_MESSAGE = 'Your Moodle sign-in has expired. Sign in again in Settings → Accounts.';
+
+/** `code`: 'offline', 'timeout', 'expired' (signed out by Moodle) or 'refused' (Moodle answered no). */
 class MoodleError extends Error {
-  constructor(message) {
+  constructor(message, code = '') {
     super(message);
     this.name = 'MoodleError';
+    this.code = code;
   }
 }
+
+// Moodle's own names for what changed in an activity, in a student's words.
+const UPDATE_LABELS = {
+  configuration: 'Updated', contentfiles: 'New files', content: 'New content', introfiles: 'New files', introattachmentfiles: 'New files',
+  gradeitems: 'Grade', outcomes: 'Grade', submissions: 'Submission', submissionfiles: 'Submission', discussions: 'New posts', posts: 'New posts',
+  completion: 'Completion', comments: 'Comments', ratings: 'Ratings', attempts: 'Attempt', entries: 'New entries', answers: 'Answers', questions: 'Questions',
+};
+const updateLabel = (name) => {
+  const key = String(name || '').trim();
+  if (UPDATE_LABELS[key]) return UPDATE_LABELS[key];
+  const words = key.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+/** For parts a site can switch off: `fallback` when Moodle refuses, the error itself when it could not be asked. */
+const orIfRefused = (promise, fallback) => promise.catch((err) => {
+  if (err?.code === 'refused') return fallback;
+  throw err;
+});
 
 function htmlToCleanText(html) {
   if (!html) return '';
@@ -72,12 +108,18 @@ function htmlToCleanText(html) {
   return cleaned.join('\n').trim();
 }
 
+/** "Sun, Dec 27, 10:38 AM" in the computer's own language and clock, with the year when it is not this one. */
 function formatTimestamp(ts) {
-  if (!ts) return '';
-  const d = new Date(Number(ts) * 1000);
-  if (Number.isNaN(d.getTime())) return '';
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const at = new Date(Number(ts || 0) * 1000);
+  if (!ts || Number.isNaN(at.getTime())) return '';
+  return at.toLocaleString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    ...(at.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 async function runWithConcurrency(items, limit, worker) {
@@ -112,11 +154,11 @@ class MoodleClient {
     this.store = store || (configPath ? createConfigStore({ configPath }) : defaultConfigStore);
     this.configPath = this.store.getConfigPath();
     this.cache = new Map();
-    this._inFlight = new Map();
     this._diskCacheLoaded = false;
     this.minRequestIntervalMs = minRequestIntervalMs;
     this._lastRequestAt = 0;
     this._rateLimitChain = Promise.resolve();
+    this._statusRequests = new Map();
     this.config = this._loadConfig();
   }
 
@@ -168,7 +210,19 @@ class MoodleClient {
     } catch {}
   }
 
-  flushDiskCache() { this._persistDiskCache(); }
+  /** Writes the cache a moment later, so a sync that saves a hundred answers writes the file a few times, not a hundred. */
+  _persistSoon() {
+    if (this._persistTimer) return;
+    this._persistTimer = setTimeout(() => this.flushDiskCache(), 1500);
+    this._persistTimer.unref?.();
+  }
+
+  flushDiskCache() {
+    if (!this._persistTimer) return;
+    clearTimeout(this._persistTimer);
+    this._persistTimer = null;
+    this._persistDiskCache();
+  }
 
   async _throttleRequest() {
     if (this.minRequestIntervalMs <= 0) return;
@@ -243,15 +297,18 @@ class MoodleClient {
   }
 
   clearCache() {
+    clearTimeout(this._persistTimer);
+    this._persistTimer = null;
     this.cache.clear();
-    this._inFlight.clear();
+    this._imageCache?.clear();
     this._diskCacheLoaded = true;
     const cachePath = this._getDiskCachePath();
-    if (cachePath) {
+    if (!cachePath) return;
+    for (const target of [cachePath, path.join(path.dirname(cachePath), 'image_cache')]) {
       try {
-        if (fs.existsSync(cachePath)) fs.unlinkSync(cachePath);
+        fs.rmSync(target, { recursive: true, force: true });
       } catch {
-        // ignore
+        // in use: the next sign-in does not read it, because the token no longer matches
       }
     }
   }
@@ -260,20 +317,21 @@ class MoodleClient {
     this._ensureDiskCacheLoaded();
     const list = Array.isArray(prefixes) ? prefixes : [prefixes];
     let changed = false;
-    for (const key of Array.from(this.cache.keys())) {
-      if (list.some((p) => key === p || key.startsWith(p))) {
-        this.cache.delete(key);
+    for (const [key, entry] of this.cache) {
+      if (list.some((p) => key.startsWith(p))) {
+        // Out of date, but still there to show when Moodle cannot be reached.
+        entry.ts = Math.min(entry.ts, Date.now() - CACHE_TTL_MS);
         changed = true;
       }
     }
-    if (changed) this._persistDiskCache();
+    if (changed) this._persistSoon();
   }
 
   _getCached(key, forceRefresh = false) {
-    if (forceRefresh) return null;
     this._ensureDiskCacheLoaded();
     const hit = this.cache.get(key);
     if (isStaleRead()) return hit?.data ?? null;
+    if (forceRefresh) return null;
     if (hit && Date.now() - hit.ts < CACHE_TTL_MS) {
       return hit.data;
     }
@@ -284,7 +342,7 @@ class MoodleClient {
     if (isStaleRead()) return;
     this._ensureDiskCacheLoaded();
     this.cache.set(key, { ts: Date.now(), data });
-    this._persistDiskCache();
+    this._persistSoon();
   }
 
   _useMoodleUrl(moodleUrl) {
@@ -303,7 +361,7 @@ class MoodleClient {
     const contentType = String(res?.headers?.get?.('content-type') || '').toLowerCase();
     const trimmed = String(rawText || '').trim();
     if (!trimmed) {
-      return { data: null, htmlError: '' };
+      return { data: null, htmlError: '', empty: true };
     }
     try {
       return { data: JSON.parse(trimmed), htmlError: '' };
@@ -339,7 +397,7 @@ class MoodleClient {
       if (res?.status === 404 || /404|not found|page not found/.test(pageTitle.toLowerCase())) {
         return {
           data: null,
-          htmlError: `${endpointLabel} was not found (HTTP ${res?.status || 404}). Verify your Moodle URL includes the right path (for example https://moodle.polytechnic.bh/moodle).`,
+          htmlError: `${endpointLabel} was not found (HTTP ${res?.status || 404}). Verify your Moodle URL includes the right path (for example https://moodle.example.edu/moodle).`,
         };
       }
       return {
@@ -349,7 +407,40 @@ class MoodleClient {
     }
   }
 
+  /** Runs a sign-in. When it fails, the account that was signed in before stays, with its own address and saved data. */
+  async _signIn(run) {
+    this._ensureDiskCacheLoaded();
+    const before = { config: structuredClone(this.config), cache: new Map(this.cache), user: this.userInfo.userid, site: this.baseUrl };
+    try {
+      this.cache = new Map();
+      const user = await run();
+      if (Number(before.user) === Number(user?.userid) && before.site === this.baseUrl) {
+        for (const [key, entry] of before.cache) if (!this.cache.has(key)) this.cache.set(key, entry);
+        this._persistSoon();
+      } else {
+        const fresh = this.cache;
+        this.clearCache();
+        this.cache = fresh;
+        this._persistSoon();
+      }
+      return user;
+    } catch (err) {
+      this.config = before.config;
+      this.cache = before.cache;
+      this._persistSoon();
+      throw err;
+    }
+  }
+
   async loginWithCredentials(username, password, moodleUrl = null) {
+    return this._signIn(() => this._loginWithCredentials(username, password, moodleUrl));
+  }
+
+  async loginWithToken(token, moodleUrl = null) {
+    return this._signIn(() => this._loginWithToken(token, moodleUrl));
+  }
+
+  async _loginWithCredentials(username, password, moodleUrl = null) {
     this._useMoodleUrl(moodleUrl);
     const requestToken = async (targetBase) => {
       const body = new URLSearchParams({
@@ -357,7 +448,7 @@ class MoodleClient {
         password: String(password || ''),
         service: 'moodle_mobile_app',
       });
-      return fetch(`${targetBase}/login/token.php`, {
+      return this._fetch(`${targetBase}/login/token.php`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
@@ -405,47 +496,39 @@ class MoodleClient {
       }
       throw new MoodleError(data.error || 'Invalid Moodle credentials.');
     }
-    return this.loginWithToken(data.token, this.baseUrl);
+    return this._loginWithToken(data.token, this.baseUrl);
   }
 
-  async loginWithToken(token, moodleUrl = null) {
+  async _loginWithToken(token, moodleUrl = null) {
     if (!this.config.moodle) this.config.moodle = { base_url: this.baseUrl, token: '', user_info: null };
     this._useMoodleUrl(moodleUrl);
     this.config.moodle.token = String(token || '').trim();
     delete this.config.token;
     delete this.config.user_info;
-    this.clearCache();
 
+    let info;
     try {
-      let info;
-      try {
+      info = await this.getSiteInfo(true);
+    } catch (firstErr) {
+      const discovered = await discoverMoodleSite(this.baseUrl, { userAgent: USER_AGENT }).catch(() => null);
+      if (discovered?.baseUrl && discovered.baseUrl !== this.baseUrl) {
+        this._useMoodleUrl(discovered.baseUrl);
         info = await this.getSiteInfo(true);
-      } catch (firstErr) {
-        const discovered = await discoverMoodleSite(this.baseUrl, { userAgent: USER_AGENT }).catch(() => null);
-        if (discovered?.baseUrl && discovered.baseUrl !== this.baseUrl) {
-          this._useMoodleUrl(discovered.baseUrl);
-          info = await this.getSiteInfo(true);
-        } else {
-          throw firstErr;
-        }
+      } else if (firstErr?.code === 'expired') {
+        throw new MoodleError('Moodle did not accept this security token. Copy it again from Moodle → Preferences → Security keys.', 'refused');
+      } else {
+        throw firstErr;
       }
-      this.config.moodle.user_info = {
-        userid: info.userid,
-        username: info.username,
-        fullname: info.fullname,
-        sitename: info.sitename,
-        userpictureurl: info.userpictureurl,
-      };
-      this.saveConfig();
-      return this.config.moodle.user_info;
-    } catch (err) {
-      this.config.moodle.token = '';
-      this.config.moodle.user_info = null;
-      delete this.config.token;
-      delete this.config.user_info;
-      this.saveConfig();
-      throw err;
     }
+    this.config.moodle.user_info = {
+      userid: info.userid,
+      username: info.username,
+      fullname: info.fullname,
+      sitename: info.sitename,
+      userpictureurl: info.userpictureurl,
+    };
+    this.saveConfig();
+    return this.config.moodle.user_info;
   }
 
   logout() {
@@ -456,6 +539,16 @@ class MoodleClient {
     delete this.config.user_info;
     this.clearCache();
     this.config = this.store.clearCredentials('moodle');
+  }
+
+  /** fetch() with a time limit and an error a person can act on. */
+  async _fetch(url, init = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+    try {
+      return await fetch(url, { signal: AbortSignal.timeout(timeoutMs), ...init });
+    } catch (err) {
+      if (err?.name === 'TimeoutError') throw new MoodleError('Moodle took too long to answer. Try again in a moment.', 'timeout');
+      throw new MoodleError('Could not reach Moodle. Check your internet connection and the site address.', 'offline');
+    }
   }
 
   async call(wsfunction, params = {}) {
@@ -474,7 +567,7 @@ class MoodleClient {
         form.append(k, String(v));
       }
     }
-    const res = await fetch(`${this.baseUrl}/webservice/rest/server.php`, {
+    const res = await this._fetch(`${this.baseUrl}/webservice/rest/server.php`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -485,11 +578,12 @@ class MoodleClient {
     const parsed = await this._parseJsonResponse(res, `Moodle API (${wsfunction})`);
     if (!res.ok) throw new MoodleError(parsed.htmlError || `Moodle API HTTP ${res.status}`);
     const data = parsed.data;
-    if (!data) {
-      throw new MoodleError(parsed.htmlError || `Moodle API (${wsfunction}) returned an empty or invalid JSON response.`);
-    }
-    if (typeof data === 'object' && data.exception) {
-      throw new MoodleError(data.message || data.errorcode || 'Moodle API error');
+    if (parsed.htmlError) throw new MoodleError(parsed.htmlError);
+    if (parsed.empty) throw new MoodleError(`Moodle API (${wsfunction}) returned an empty response.`);
+    // null, 0 and false are real answers: a function with nothing to return, a count of zero.
+    if (data && typeof data === 'object' && data.exception) {
+      if (data.errorcode === 'invalidtoken') throw new MoodleError(EXPIRED_MESSAGE, 'expired');
+      throw new MoodleError(data.message || data.errorcode || 'Moodle API error', 'refused');
     }
     return data;
   }
@@ -596,17 +690,30 @@ class MoodleClient {
     const hit = this._getCached(key, forceRefresh);
     if (hit) return hit;
 
-    const raw = await this.call('mod_assign_get_submission_status', { assignid: Number(assignId) });
-    const result = parseSubmissionStatus(raw, { htmlToCleanText, formatTimestamp });
-
-    this._setCached(key, result);
-    return result;
+    // The list, a sync and an opened assignment can want the same status at the same moment: one request serves them.
+    const running = `${this.token}:${key}`;
+    if (!forceRefresh && !isStaleRead() && this._statusRequests.has(running)) return this._statusRequests.get(running);
+    const request = (async () => {
+      const raw = await this.call('mod_assign_get_submission_status', { assignid: Number(assignId) });
+      const result = parseSubmissionStatus(raw, { htmlToCleanText, formatTimestamp });
+      this._setCached(key, result);
+      return result;
+    })();
+    if (isStaleRead()) return request;
+    this._statusRequests.set(running, request);
+    try {
+      return await request;
+    } finally {
+      if (this._statusRequests.get(running) === request) this._statusRequests.delete(running);
+    }
   }
 
   async getAssignments({ courseIds = null, includeStatus = true, forceRefresh = false } = {}) {
-    const key = `assignments:${(courseIds || []).join(',')}:${includeStatus}`;
-    const hit = this._getCached(key, forceRefresh);
-    if (hit) return hit;
+    const keyOf = (withStatus) => `assignments:${(courseIds || []).join(',')}:${withStatus}`;
+    const key = keyOf(includeStatus);
+    // A saved list that has the statuses in it does for both.
+    const hit = this._getCached(keyOf(true), forceRefresh) || this._getCached(key, forceRefresh);
+    if (hit) return withTimeLeft(hit, 'duedate');
 
     const params = {};
     if (courseIds && courseIds.length) {
@@ -639,6 +746,7 @@ class MoodleClient {
           hours_left,
           is_overdue: Boolean(duedate && duedate < nowSec),
           nosubmissions: Boolean(a.nosubmissions),
+          rules: parseSubmissionRules(a, { htmlToCleanText }),
           attachments: (a.introattachments || []).map((att) => ({
             filename: att.filename || 'attachment',
             filesize: att.filesize || 0,
@@ -675,7 +783,7 @@ class MoodleClient {
           assign.submission_status = await this.getSubmissionStatus(assign.id, forceRefresh);
           applyExtensionDueDate(assign, assign.submission_status, nowSec);
         } catch {
-          assign.submission_status = { status: 'new', grading_status: 'notgraded' };
+          assign.submission_status = null; // unknown, which is not the same as "not submitted"
         }
       });
     }
@@ -692,14 +800,9 @@ class MoodleClient {
         : null;
     const key = `quizzes:${(normalizedIds || []).join(',')}`;
     const hit = this._getCached(key, forceRefresh);
-    if (hit) return hit;
+    if (hit) return withTimeLeft(hit, 'timeclose');
 
-    let courses = [];
-    try {
-      courses = await this.getCourses(forceRefresh);
-    } catch {
-      courses = [];
-    }
+    const courses = await orIfRefused(this.getCourses(forceRefresh), []);
     const courseMap = new Map(courses.map((c) => [Number(c.id), c]));
 
     const targetIds =
@@ -1056,18 +1159,12 @@ class MoodleClient {
     if (hit) return hit;
 
     const now = Math.floor(Date.now() / 1000);
-    let rawEvents = [];
-    try {
-      const raw = await this.call('core_calendar_get_action_events_by_timesort', {
-        timesortfrom: now - 86400,
-        timesortto: now + days * 86400,
-        limitnum: 50,
-      });
-      rawEvents = raw.events || [];
-    } catch {
-      const raw = await this.call('core_calendar_get_calendar_upcoming_view');
-      rawEvents = raw.events || [];
-    }
+    const raw = await orIfRefused(this.call('core_calendar_get_action_events_by_timesort', {
+      timesortfrom: now - 86400,
+      timesortto: now + days * 86400,
+      limitnum: 50,
+    }), null) || await this.call('core_calendar_get_calendar_upcoming_view');
+    const rawEvents = raw.events || [];
 
     const events = rawEvents
       .map((e) => {
@@ -1231,6 +1328,7 @@ class MoodleClient {
     }
 
     const matches = [];
+    const failures = [];
     await runWithConcurrency(courses, 4, async (course) => {
       try {
         const sections = await this.getCourseContents(course.id, forceRefresh);
@@ -1268,10 +1366,11 @@ class MoodleClient {
             }
           }
         }
-      } catch {
-        // Ignore individual course fetch errors so remaining courses still search cleanly
+      } catch (err) {
+        if (err?.code !== 'refused') failures.push(err);
       }
     });
+    if (!matches.length && failures.length) throw failures[0]; // "no matches" would be a guess
 
     return {
       query: String(query || '').trim(),
@@ -1290,15 +1389,8 @@ class MoodleClient {
     const active = (await this.getCourses(forceRefresh)).filter((c) => c.is_active);
 
     const results = await runWithConcurrency(active, 3, async (course) => {
-      try {
-        const raw = await this.call('gradereport_user_get_grade_items', {
-          courseid: Number(course.id),
-          userid,
-        });
-        return parseCourseGrades(raw, course, { htmlToCleanText });
-      } catch {
-        return null;
-      }
+      const raw = await orIfRefused(this.call('gradereport_user_get_grade_items', { courseid: Number(course.id), userid }), null);
+      return raw ? parseCourseGrades(raw, course, { htmlToCleanText }) : null;
     });
 
     const filtered = results.filter(Boolean);
@@ -1319,37 +1411,29 @@ class MoodleClient {
       params[`courseids[${i}]`] = Number(c.id);
     });
 
-    let forums = [];
-    try {
-      forums = await this.call('mod_forum_get_forums_by_courses', params);
-    } catch {
-      return [];
-    }
+    const forums = await orIfRefused(this.call('mod_forum_get_forums_by_courses', params), []);
 
     const newsForums = (forums || []).filter((f) => f.type === 'news');
     const batches = await runWithConcurrency(newsForums, 3, async (forum) => {
-      try {
-        const raw = await this.call('mod_forum_get_forum_discussions', {
-          forumid: Number(forum.id),
-          perpage: limitPerCourse,
-        });
-        const c = courseMap.get(forum.course) || {};
-        return (raw.discussions || []).map((d) => ({
+      const raw = await orIfRefused(this.call('mod_forum_get_forum_discussions', {
+        forumid: Number(forum.id),
+        perpage: limitPerCourse,
+      }), {});
+      const c = courseMap.get(forum.course) || {};
+      return (raw.discussions || []).map((d) => ({
           id: d.id,
           discussion_id: d.discussion,
           course_id: forum.course,
           course_name: c.fullname || '',
           course_shortname: c.shortname || '',
-          subject: d.name || d.subject || 'Announcement',
+          subject: decodeHtmlEntities(d.name || d.subject || 'Announcement'),
           message: htmlToCleanText(d.message || ''),
+          message_html: this._rewriteHtmlMediaUrls(d.message || ''),
           author: d.userfullname || 'Instructor',
           timemodified: d.timemodified || d.created || 0,
           date_formatted: formatTimestamp(d.timemodified || d.created),
           url: `${this.baseUrl}/mod/forum/discuss.php?d=${d.discussion}`,
         }));
-      } catch {
-        return [];
-      }
     });
 
     const all = batches.flat().sort((a, b) => (b.timemodified || 0) - (a.timemodified || 0));
@@ -1519,61 +1603,111 @@ class MoodleClient {
     }
   }
 
-  async uploadDraftFile(filePath, itemid = 0) {
-    if (!this.token) throw new MoodleError('Not authenticated with Moodle.');
-    if (!fs.existsSync(filePath)) throw new Error(`File not found: ${filePath}`);
-    const buf = fs.readFileSync(filePath);
+  /** What the assignment accepts (see parseSubmissionRules), or null when Moodle does not list it. */
+  async getSubmissionRules(assignId) {
+    const id = Number(assignId);
+    for (const [key, entry] of this.cache) {
+      if (!key.startsWith('assignments:')) continue;
+      const hit = (entry.data || []).find((a) => Number(a.id) === id);
+      if (hit?.rules) return hit.rules;
+    }
+    const all = await this.getAssignments({ includeStatus: false, forceRefresh: true });
+    return all.find((a) => Number(a.id) === id)?.rules || null;
+  }
+
+  /** Puts a fresh submission status into the saved assignment lists, so they need no new download. */
+  _patchSubmissionStatus(assignId, status) {
+    for (const [key, entry] of this.cache) {
+      if (!key.startsWith('assignments:')) continue;
+      const hit = (entry.data || []).find((a) => Number(a.id) === Number(assignId));
+      if (hit) hit.submission_status = status;
+    }
+    this._invalidateCachePrefix(['completion:', 'dashboard_summary']);
+    this._persistSoon();
+  }
+
+  /** Copies a file that is already part of the submission into the draft area `itemid`. */
+  async _copySubmittedFile(file, itemid) {
+    const res = await this._fetch(this.buildAuthedFileUrl(file.fileurl), { headers: { 'User-Agent': USER_AGENT } }, UPLOAD_TIMEOUT_MS);
+    if (!res.ok) throw new MoodleError(`Could not keep "${file.filename}", which is already on Moodle (HTTP ${res.status}). Nothing was changed.`);
+    return this._uploadBlob(await res.blob(), file.filename, itemid);
+  }
+
+  async _uploadBlob(blob, filename, itemid) {
     const form = new FormData();
     form.append('token', this.token);
     form.append('itemid', String(itemid));
-    form.append('file_1', new Blob([buf]), path.basename(filePath));
-
-    const res = await fetch(`${this.baseUrl}/webservice/upload.php`, {
-      method: 'POST',
-      body: form,
-    });
-    if (!res.ok) throw new MoodleError(`Upload failed HTTP ${res.status}`);
-    const data = await res.json();
-    if (data && !Array.isArray(data) && data.error) throw new MoodleError(data.error);
+    form.append('file_1', blob, filename);
+    const res = await this._fetch(`${this.baseUrl}/webservice/upload.php`, { method: 'POST', headers: { 'User-Agent': USER_AGENT }, body: form }, UPLOAD_TIMEOUT_MS);
+    if (!res.ok) throw new MoodleError(`Uploading "${filename}" failed (HTTP ${res.status}).`);
+    const { data, htmlError } = await this._parseJsonResponse(res, 'Moodle upload');
+    if (htmlError) throw new MoodleError(htmlError);
     if (Array.isArray(data) && data.length) return data[0];
-    throw new MoodleError('Unexpected upload response from Moodle.');
+    throw new MoodleError(data?.error ? `Moodle did not accept "${filename}": ${data.error}` : 'Unexpected upload response from Moodle.');
   }
 
-  async saveAssignmentDraft(assignId, { onlineText = null, filePaths = null } = {}) {
-    const params = { assignmentid: Number(assignId) };
-    if (onlineText !== null && onlineText !== undefined) {
-      params['plugindata[onlinetext_editor][text]'] = onlineText;
+  async uploadDraftFile(filePath, itemid = 0) {
+    if (!this.token) throw new MoodleError('Not authenticated with Moodle.');
+    if (!fs.existsSync(filePath)) throw new MoodleError(`File not found: ${filePath}`);
+    return this._uploadBlob(await fs.openAsBlob(filePath), path.basename(filePath), itemid);
+  }
+
+  /**
+   * Saves text and files to the submission. Moodle replaces a submission's files and text with what it is sent,
+   * so what is there already is sent along: `keepFiles` names the files to keep (all by default).
+   */
+  async saveAssignmentDraft(assignId, { onlineText = null, filePaths = null, keepFiles = null } = {}) {
+    const id = Number(assignId);
+    const newPaths = Array.isArray(filePaths) ? filePaths : [];
+    const hasText = onlineText !== null && onlineText !== undefined;
+    if (!hasText && !newPaths.length && !Array.isArray(keepFiles)) {
+      throw new MoodleError('Provide either onlineText or filePaths to save a draft.');
+    }
+    const [current, rules] = await Promise.all([this.getSubmissionStatus(id, true), this.getSubmissionRules(id)]);
+    const newNames = new Set(newPaths.map((fp) => path.basename(fp)));
+    const kept = current.submitted_files.filter((f) => !newNames.has(f.filename) && (!Array.isArray(keepFiles) || keepFiles.includes(f.filename)));
+    const filesChange = newPaths.length > 0 || kept.length !== current.submitted_files.length;
+
+    const params = { assignmentid: id };
+    if (rules?.text !== false) {
+      params['plugindata[onlinetext_editor][text]'] = hasText ? plainTextToHtml(onlineText) : current.online_text_html;
       params['plugindata[onlinetext_editor][format]'] = 1;
       params['plugindata[onlinetext_editor][itemid]'] = 0;
+    } else if (hasText) {
+      throw new MoodleError('This assignment does not take a text answer.');
     }
 
-    const uploaded_files = [];
-    if (Array.isArray(filePaths) && filePaths.length) {
+    if (filesChange) {
+      const files = newPaths.map((fp) => ({ name: path.basename(fp), size: fs.statSync(fp).size }));
+      const problem = checkFilesAgainstRules(files, kept.length, rules);
+      if (problem) throw new MoodleError(problem);
       let itemid = 0;
-      for (const fp of filePaths) {
-        const res = await this.uploadDraftFile(fp, itemid);
-        itemid = res.itemid || itemid;
-        uploaded_files.push(res.filename || path.basename(fp));
-      }
+      for (const file of kept) itemid = (await this._copySubmittedFile(file, itemid)).itemid || itemid;
+      for (const fp of newPaths) itemid = (await this.uploadDraftFile(fp, itemid)).itemid || itemid;
+      if (!itemid) itemid = (await this.call('core_files_get_unused_draft_itemid')).itemid;
       params['plugindata[files_filemanager]'] = Number(itemid);
     }
 
-    if (onlineText === null && (!filePaths || !filePaths.length)) {
-      throw new MoodleError('Provide either onlineText or filePaths to save a draft.');
-    }
-
     const warnings = await this.call('mod_assign_save_submission', params);
-    this.clearCache();
-    return { success: true, assign_id: Number(assignId), mode: 'draft', uploaded_files, warnings };
+    const refused = warningText(warnings);
+    if (refused) throw new MoodleError(refused, 'refused');
+    return { success: true, assign_id: id, mode: rules?.drafts === false ? 'submitted' : 'draft', uploaded_files: [...newNames] };
   }
 
   async submitAssignment(assignId, acceptSubmissionStatement = true) {
-    const warnings = await this.call('mod_assign_submit_for_grading', {
-      assignmentid: Number(assignId),
+    const id = Number(assignId);
+    const [current, rules] = await Promise.all([this.getSubmissionStatus(id, true), this.getSubmissionRules(id)]);
+    if (rules && !rules.other && !current.submitted_files.length && !current.online_text_html.trim()) {
+      throw new MoodleError('There is nothing to submit yet. Add a file or write an answer first.');
+    }
+    // Without drafts, saving is submitting and Moodle has nothing left to finalise.
+    if (rules?.drafts === false) return { success: true, assign_id: id, mode: 'submitted' };
+    const refused = warningText(await this.call('mod_assign_submit_for_grading', {
+      assignmentid: id,
       acceptsubmissionstatement: acceptSubmissionStatement ? 1 : 0,
-    });
-    this.clearCache();
-    return { success: true, assign_id: Number(assignId), mode: 'submitted', warnings };
+    }));
+    if (refused) throw new MoodleError(refused, 'refused');
+    return { success: true, assign_id: id, mode: 'submitted' };
   }
 
   /**
@@ -1762,12 +1896,7 @@ class MoodleClient {
     const hit = this._getCached(key, forceRefresh);
     if (hit) return hit;
 
-    let raw = {};
-    try {
-      raw = await this.call('mod_page_get_pages_by_courses', { 'courseids[0]': cid });
-    } catch {
-      raw = { pages: [] };
-    }
+    const raw = await orIfRefused(this.call('mod_page_get_pages_by_courses', { 'courseids[0]': cid }), { pages: [] });
     const pages = (raw.pages || []).map((p) => ({
       id: p.id,
       cmid: p.coursemodule,
@@ -1789,28 +1918,21 @@ class MoodleClient {
     const hit = this._getCached(key, forceRefresh);
     if (hit) return hit;
 
-    try {
-      const userid = await this._getUserId();
-      const raw = await this.call('core_completion_get_activities_completion_status', {
-        courseid: cid,
-        userid,
-      });
-      const statuses = (raw.statuses || []).map((s) => ({
-        cmid: s.cmid,
-        modname: s.modname || '',
-        state: Number(s.state || 0), // 0 incomplete, 1 complete, 2 complete_pass, 3 complete_fail
-        completed: Number(s.state || 0) >= 1 && Number(s.state || 0) !== 3,
-        tracking: Number(s.tracking || 0), // 1 manual, 2 automatic
-        timecompleted: s.timecompleted || 0,
-      }));
-      const byCmid = {};
-      for (const s of statuses) byCmid[s.cmid] = s;
-      const result = { statuses, byCmid };
-      this._setCached(key, result);
-      return result;
-    } catch {
-      return { statuses: [], byCmid: {} };
-    }
+    const userid = await this._getUserId();
+    const raw = await orIfRefused(this.call('core_completion_get_activities_completion_status', { courseid: cid, userid }), {});
+    const statuses = (raw.statuses || []).map((s) => ({
+      cmid: s.cmid,
+      modname: s.modname || '',
+      state: Number(s.state || 0), // 0 incomplete, 1 complete, 2 complete_pass, 3 complete_fail
+      completed: Number(s.state || 0) >= 1 && Number(s.state || 0) !== 3,
+      tracking: Number(s.tracking || 0), // 1 manual, 2 automatic
+      timecompleted: s.timecompleted || 0,
+    }));
+    const byCmid = {};
+    for (const s of statuses) byCmid[s.cmid] = s;
+    const result = { statuses, byCmid };
+    this._setCached(key, result);
+    return result;
   }
 
   async setActivityCompletion(cmid, completed = true) {
@@ -1818,6 +1940,7 @@ class MoodleClient {
       cmid: Number(cmid),
       completed: completed ? 1 : 0,
     });
+    if (res?.status === false) throw new MoodleError(warningText(res.warnings) || 'Moodle did not change the completion mark.', 'refused');
     this._invalidateCachePrefix(['completion:', 'courses', 'dashboard_summary']);
     return { success: true, cmid: Number(cmid), completed: Boolean(completed), raw: res };
   }
@@ -1904,7 +2027,7 @@ class MoodleClient {
       timecreated: p.timecreated || 0,
       date_formatted: formatTimestamp(p.timecreated),
       canreply: p.capabilities ? Boolean(p.capabilities.reply) : true,
-    }));
+    })).sort((a, b) => a.timecreated - b.timecreated || a.id - b.id); // a conversation reads from its first post
     const result = { discussion_id: did, posts };
     this._setCached(key, result);
     return result;
@@ -1914,9 +2037,9 @@ class MoodleClient {
     const res = await this.call('mod_forum_add_discussion_post', {
       postid: Number(postId),
       subject: String(subject || 'Re:'),
-      message: String(message || ''),
+      message: plainTextToHtml(message),
     });
-    this._invalidateCachePrefix(['forum_posts:', 'forum_discussions:', 'announcements']);
+    this._invalidateCachePrefix(['forum_posts:', 'forum_discussions:']);
     return { success: true, post: res?.post || null, warnings: res?.warnings || [] };
   }
 
@@ -1924,9 +2047,9 @@ class MoodleClient {
     const res = await this.call('mod_forum_add_discussion', {
       forumid: Number(forumId),
       subject: String(subject || ''),
-      message: String(message || ''),
+      message: plainTextToHtml(message),
     });
-    this._invalidateCachePrefix(['forum_discussions:', 'announcements', 'forums:']);
+    this._invalidateCachePrefix(['forum_discussions:', 'forums:']);
     return { success: true, discussionid: res?.discussionid || null, warnings: res?.warnings || [] };
   }
 
@@ -1943,6 +2066,7 @@ class MoodleClient {
       email: u.email || '',
       profileimageurl: u.profileimageurlsmall || u.profileimageurl || '',
       roles: Array.isArray(u.roles) ? u.roles.map((r) => r.shortname || r.name).filter(Boolean) : [],
+      role_names: Array.isArray(u.roles) ? u.roles.map(roleName).filter(Boolean) : [],
       lastcourseaccess: u.lastcourseaccess || 0,
       lastaccess_formatted: formatTimestamp(u.lastcourseaccess),
     }));
@@ -1964,10 +2088,8 @@ class MoodleClient {
 
     const userid = await this._getUserId();
     const [attRaw, bestRaw] = await Promise.all([
-      this.call('mod_quiz_get_user_attempts', { quizid: qid, userid, status: 'all' }).catch(() => ({
-        attempts: [],
-      })),
-      this.call('mod_quiz_get_user_best_grade', { quizid: qid, userid }).catch(() => null),
+      this.call('mod_quiz_get_user_attempts', { quizid: qid, userid, status: 'all' }),
+      orIfRefused(this.call('mod_quiz_get_user_best_grade', { quizid: qid, userid }), null),
     ]);
 
     const attempts = ((attRaw && attRaw.attempts) || []).map((a) => ({
@@ -2910,7 +3032,7 @@ class MoodleClient {
     const res = await this.call('core_message_send_messages_to_conversation', {
       conversationid: cid,
       'messages[0][text]': String(text || ''),
-      'messages[0][textformat]': 0,
+      'messages[0][textformat]': 2, // plain text
     });
     this._invalidateCachePrefix([`conv_msgs:${cid}`, 'notifications']);
     return { success: true, sent: Array.isArray(res) ? res[0] : res };
@@ -2920,10 +3042,14 @@ class MoodleClient {
     const res = await this.call('core_message_send_instant_messages', {
       'messages[0][touserid]': Number(touserid),
       'messages[0][text]': String(text || ''),
-      'messages[0][textformat]': 0,
+      'messages[0][textformat]': 2, // plain text
     });
+    const sent = Array.isArray(res) ? res[0] : res;
+    if (sent?.errormessage || Number(sent?.msgid) < 0) {
+      throw new MoodleError(htmlToCleanText(sent?.errormessage || '') || 'Moodle did not deliver the message.', 'refused');
+    }
     this._invalidateCachePrefix(['notifications', 'conv_msgs:']);
-    return { success: true, sent: Array.isArray(res) ? res[0] : res };
+    return { success: true, sent };
   }
 
   async markConversationRead(conversationId) {
@@ -2956,18 +3082,12 @@ class MoodleClient {
     if (!mod) throw new MoodleError('Book module not found in course.');
 
     const chapterDefs = Array.isArray(mod.book_chapters) ? mod.book_chapters : [];
+    if (isStaleRead()) throw new MoodleError('Not in the saved copy.');
     const chapters = await runWithConcurrency(chapterDefs, 3, async (ch) => {
-      try {
-        await this._throttleRequest();
-        const authed = this.buildAuthedFileUrl(ch.fileurl);
-        const res = await fetch(authed, { headers: { 'User-Agent': USER_AGENT } });
-        if (!res.ok) return { id: ch.id, title: ch.title, html: '<p>Unable to load chapter.</p>' };
-        const rawHtml = await res.text();
-        const html = this._rewriteHtmlMediaUrls(rawHtml, ch.fileurl);
-        return { id: ch.id, title: ch.title, html };
-      } catch {
-        return { id: ch.id, title: ch.title, html: '<p>Unable to load chapter.</p>' };
-      }
+      await this._throttleRequest();
+      const res = await this._fetch(this.buildAuthedFileUrl(ch.fileurl), { headers: { 'User-Agent': USER_AGENT } });
+      if (!res.ok) throw new MoodleError(`Could not load the chapter "${ch.title}" (HTTP ${res.status}).`);
+      return { id: ch.id, title: ch.title, html: this._rewriteHtmlMediaUrls(await res.text(), ch.fileurl) };
     });
 
     const result = {
@@ -3079,57 +3199,46 @@ class MoodleClient {
     const defaultSince = Math.floor(Date.now() / 1000) - 7 * 24 * 3600;
     const since = Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : defaultSince;
     const bucket = Math.floor(since / 900) * 900;
-    const cacheKey = `recent_updates:${bucket}`;
+    const cacheKey = sinceTs ? `recent_updates:${bucket}` : 'recent_updates:week';
     const hit = this._getCached(cacheKey, forceRefresh);
     if (hit) return hit;
 
     const courses = await this.getCourses(forceRefresh);
     const activeCourses = (Array.isArray(courses) ? courses : [])
-      .filter((c) => c && c.is_active !== false)
-      .slice(0, 8);
+      .filter((c) => c && c.is_active !== false);
 
     const updates = [];
     for (const course of activeCourses) {
-      let res = null;
-      try {
-        res = await this.call('core_course_get_updates_since', {
-          courseid: Number(course.id),
-          since,
-        });
-      } catch {
-        res = null;
-      }
+      const res = await orIfRefused(this.call('core_course_get_updates_since', { courseid: Number(course.id), since }), null);
 
       const instances = Array.isArray(res?.instances) ? res.instances : [];
       if (!instances.length) continue;
 
-      // Cross-reference any already-cached course contents for module title/URL without extra network calls
-      const cachedSections = this._getCached(`contents:${Number(course.id)}`, false);
+      // The names come from the course contents, which are kept: one call at most, only for a course that changed.
+      const sections = await orIfRefused(this.getCourseContents(course.id), null);
       const moduleById = new Map();
-      if (Array.isArray(cachedSections)) {
-        for (const sec of cachedSections) {
-          for (const mod of sec.modules || []) {
-            moduleById.set(Number(mod.id), mod);
-          }
-        }
+      for (const sec of Array.isArray(sections) ? sections : []) {
+        for (const mod of sec.modules || []) moduleById.set(Number(mod.id), mod);
       }
 
       for (const inst of instances) {
         const cmid = Number(inst.id);
         const mod = moduleById.get(cmid);
+        // An activity the course page does not show the student has no name to list it by.
+        if (!mod && moduleById.size) continue;
         const items = Array.isArray(inst.updates) ? inst.updates : [];
         const newestTime = items.reduce((maxT, u) => Math.max(maxT, Number(u.timeupdated) || 0), 0);
-        const kinds = [...new Set(items.map((u) => String(u.name || '').trim()).filter(Boolean))];
+        const kinds = [...new Set(items.map((u) => updateLabel(u.name)).filter(Boolean))];
         updates.push({
           course_id: Number(course.id),
           course_shortname: course.shortname || '',
           course_name: course.fullname || course.shortname || '',
           cmid,
           contextlevel: inst.contextlevel || 'module',
-          module_name: mod?.name || `Activity #${cmid}`,
+          module_name: mod?.name || 'Course activity',
           modname: mod?.modname || '',
           url: mod?.url || course.url || '',
-          kinds: kinds.length ? kinds : ['configuration'],
+          kinds: kinds.length ? kinds : ['Updated'],
           timeupdated: newestTime || since,
           timeupdated_formatted: newestTime ? formatTimestamp(newestTime) : 'Recently',
         });
@@ -3152,13 +3261,7 @@ class MoodleClient {
     if (hit) return hit;
 
     const userid = await this._getUserId();
-    let res = null;
-    try {
-      res = await this.call('core_badges_get_user_badges', { userid });
-    } catch {
-      res = null;
-    }
-
+    const res = await orIfRefused(this.call('core_badges_get_user_badges', { userid }), null);
     const rawBadges = Array.isArray(res?.badges) ? res.badges : Array.isArray(res) ? res : [];
     const badges = rawBadges.map((b) => ({
       id: Number(b.id || 0),
@@ -3262,8 +3365,10 @@ class MoodleClient {
     });
 
     const res = await this.call('mod_choice_submit_choice_response', params);
+    const refused = warningText(res?.warnings);
+    if (refused) throw new MoodleError(refused, 'refused');
     this._invalidateCachePrefix([`choice_detail:${id}:`, 'choices:', 'contents:', 'completion:']);
-    return { success: true, choiceid: id, answers: res?.answers || [], warnings: res?.warnings || [] };
+    return { success: true, choiceid: id, answers: res?.answers || [] };
   }
 
   async deleteChoiceResponses(choiceId, responses = []) {
@@ -3276,7 +3381,8 @@ class MoodleClient {
       params[`responses[${idx}]`] = respId;
     });
 
-    await this.call('mod_choice_delete_choice_responses', params);
+    const refused = warningText((await this.call('mod_choice_delete_choice_responses', params))?.warnings);
+    if (refused) throw new MoodleError(refused, 'refused');
     this._invalidateCachePrefix([`choice_detail:${id}:`, 'choices:', 'contents:', 'completion:']);
     return { success: true, choiceid: id };
   }
@@ -3526,6 +3632,7 @@ class MoodleClient {
       params[`responses[${idx}][value]`] = String(r.value ?? '');
     });
     const res = await this.call('mod_questionnaire_submit_questionnaire_response', params);
+    if (res?.submitted === false) throw new MoodleError(warningText(res.warnings) || 'Moodle did not save the questionnaire. Check the required questions.', 'refused');
     this._invalidateCachePrefix(['questionnaire_detail:', 'contents:', 'completion:']);
     return { success: true, questionnaireid: qid, result: res };
   }
@@ -3540,12 +3647,7 @@ class MoodleClient {
     const hit = this._getCached(key, forceRefresh);
     if (hit) return hit;
 
-    let courses = [];
-    try {
-      courses = await this.getCourses(forceRefresh);
-    } catch {
-      courses = [];
-    }
+    const courses = await orIfRefused(this.getCourses(forceRefresh), []);
     const courseMap = new Map(courses.map((c) => [Number(c.id), c]));
     const targetIds =
       normalizedIds && normalizedIds.length
@@ -3562,13 +3664,7 @@ class MoodleClient {
       params[`courseids[${i}]`] = cid;
     });
 
-    let raw;
-    try {
-      raw = await this.call('mod_bigbluebuttonbn_get_bigbluebuttonbns_by_courses', params);
-    } catch {
-      this._setCached(key, []);
-      return [];
-    }
+    const raw = await orIfRefused(this.call('mod_bigbluebuttonbn_get_bigbluebuttonbns_by_courses', params), null);
 
     const rooms = ((raw && raw.bigbluebuttonbns) || []).map((b) => {
       const c = courseMap.get(Number(b.course)) || {};
@@ -3655,13 +3751,7 @@ class MoodleClient {
     const hit = this._getCached(key, forceRefresh);
     if (hit) return hit;
 
-    let raw;
-    try {
-      raw = await this.call('mod_bigbluebuttonbn_get_recordings', { bigbluebuttonbnid: id });
-    } catch {
-      this._setCached(key, []);
-      return [];
-    }
+    const raw = await orIfRefused(this.call('mod_bigbluebuttonbn_get_recordings', { bigbluebuttonbnid: id }), null);
 
     let rows = [];
     if (Array.isArray(raw?.recordings)) {
@@ -3709,13 +3799,7 @@ class MoodleClient {
     const hit = this._getCached(key, forceRefresh);
     if (hit) return hit;
 
-    let raw;
-    try {
-      raw = await this.call('mod_h5pactivity_get_h5pactivities_by_courses', { 'courseids[0]': cid });
-    } catch {
-      this._setCached(key, []);
-      return [];
-    }
+    const raw = await orIfRefused(this.call('mod_h5pactivity_get_h5pactivities_by_courses', { 'courseids[0]': cid }), null);
     const list = (raw?.h5pactivities || []).map((h) => ({
       id: Number(h.id),
       cmid: Number(h.coursemodule || 0),
@@ -3737,7 +3821,7 @@ class MoodleClient {
 
     const [access, attemptsRaw, list] = await Promise.all([
       this.call('mod_h5pactivity_get_h5pactivity_access_information', { h5pactivityid: id }).catch(() => ({})),
-      this.call('mod_h5pactivity_get_user_attempts', { h5pactivityid: id }).catch(() => ({ userattempts: [] })),
+      orIfRefused(this.call('mod_h5pactivity_get_user_attempts', { h5pactivityid: id }), { userattempts: [] }),
       courseId ? this.getCourseH5pActivities(courseId, forceRefresh).catch(() => []) : Promise.resolve([]),
     ]);
 
@@ -3806,6 +3890,7 @@ const moodleClient = new MoodleClient();
 module.exports = {
   MoodleClient,
   MoodleError,
+  USER_AGENT,
   moodleClient,
   normalizeMoodleUrl,
   htmlToCleanText,

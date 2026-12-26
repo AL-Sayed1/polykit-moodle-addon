@@ -25,34 +25,46 @@
   // MOODLE HUB: COURSE FORUMS & ANNOUNCEMENTS
   // =========================================================================
 
-  async function loadAnnouncements() {
+  /** Draws the announcements that are known, and asks Moodle when there are none. `focusId` scrolls to one. */
+  async function loadAnnouncements(focusId = null) {
+    const box = $('announcements-container');
     if (!state.announcements.length) {
-      const res = await polykit.moodle.announcements(false);
+      box.innerHTML = '<div class="moodle-list-note">Loading announcements…</div>';
+      const res = await polykit.moodle.announcements(false).catch((err) => ({ success: false, message: err?.message }));
+      if (!res?.success) {
+        box.innerHTML = `<div class="moodle-list-note">${esc(res?.message || 'Could not load announcements.')}</div>
+          <div class="moodle-list-note"><button type="button" class="btn btn-sm">Try Again</button></div>`;
+        box.querySelector('button').onclick = () => loadAnnouncements();
+        return;
+      }
       state.announcements = res.announcements || [];
     }
-    $('announcements-container').innerHTML = state.announcements.length
-      ? state.announcements
-          .map(
-            (p) => `
-            <div class="card" style="border-left: 3px solid ${courseColor(p.course_shortname)};">
-              <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--text-tertiary); margin-bottom:4px;">
-                <span class="mono" style="color:${courseColor(p.course_shortname)};">${esc(p.course_shortname)} · ${esc(safeText(p.author, 'Instructor'))}</span>
-                <span>${esc(safeText(p.date_formatted, ''))}</span>
-              </div>
-              <div style="font-weight:700; font-size:14.5px; margin-bottom:6px;">${esc(p.subject)}</div>
-              <div class="selectable" style="font-size:13px; color:var(--text-secondary); white-space:pre-wrap;">${esc(p.message)}</div>
-            </div>
-          `
-          )
-          .join('')
-      : `<div class="card">No announcements found.</div>`;
+    if (!state.announcements.length) {
+      box.innerHTML = '<div class="moodle-list-note">No announcements in your courses yet.</div>';
+      return;
+    }
+    box.innerHTML = state.announcements.map((p) => `
+      <div class="card moodle-announcement" data-announcement="${esc(p.id)}">
+        <div class="moodle-item-top">
+          <span class="mono moodle-item-code" style="color:${courseColor(p.course_shortname)};">${esc(p.course_shortname)} · ${esc(safeText(p.author, 'Instructor'))}</span>
+          <span class="moodle-item-sub">${esc(p.date_formatted || '')}</span>
+        </div>
+        <h3>${esc(p.subject)}</h3>
+        <div class="course-mod-rich selectable">${sanitizeMoodleHtml(p.message_html || '') || esc(p.message)}</div>
+        <div class="row-flex"><button type="button" class="btn btn-sm" data-ann-web="${esc(p.url || '')}">Moodle ↗</button></div>
+      </div>`).join('');
+    bindMoodleLinks(box);
+    hydrateMoodleImages(box);
+    box.querySelectorAll('[data-ann-web]').forEach((btn) => { btn.onclick = () => polykit.window.openExternal(btn.dataset.annWeb); });
+    if (focusId) box.querySelector(`[data-announcement="${CSS.escape(String(focusId))}"]`)?.scrollIntoView({ block: 'start' });
   }
 
   async function renderCourseForumsTab(tab, body, courseId, forceRefresh) {
     body.innerHTML = `<div style="color:var(--text-tertiary); padding-top:20px;">Loading course forums...</div>`;
     const fRes = await polykit.moodle.courseForums(courseId, forceRefresh);
+    if (!body.isConnected) return; // another tab was opened meanwhile
     if (!fRes?.success) {
-      body.innerHTML = `<div style="color:var(--red);">${esc(fRes?.message || 'Failed to load forums.')}</div>`;
+      body.innerHTML = `<div class="moodle-list-note">${esc(fRes?.message || 'Could not load the forums.')}</div>`;
       return;
     }
     const forums = fRes.forums || [];
@@ -103,6 +115,7 @@
       if (!dList) return;
       dList.innerHTML = `<div style="color:var(--text-tertiary);">Loading discussions...</div>`;
       const dRes = await polykit.moodle.forumDiscussions({ forumId: Number(forumId), force: fForce });
+      if (!dList.isConnected || Number($('ws-forum-select')?.value) !== Number(forumId)) return; // another forum was chosen
       if (!dRes?.success) {
         dList.innerHTML = `<div class="card" style="color:var(--red);">${esc(dRes?.message || 'Could not load forum discussions.')}</div>`;
         return;
@@ -157,7 +170,7 @@
       const pRes = await polykit.moodle.forumDiscussionPosts(did, forcePosts);
       const posts = pRes?.posts || [];
       if (!posts.length) {
-        tBox.innerHTML = `<div style="color:var(--text-tertiary);">No posts loaded.</div>`;
+        tBox.innerHTML = `<div class="moodle-quiet">${esc(pRes?.success ? 'This discussion has no posts.' : pRes?.message || 'Could not load the posts.')}</div>`;
         return;
       }
       const rootPost = posts.find((p) => !p.parentid) || posts[0];
@@ -238,7 +251,12 @@
       const subject = $('ws-new-disc-subj')?.value?.trim();
       const message = $('ws-new-disc-msg')?.value?.trim();
       if (!subject || !message) return toast('Enter subject and message');
-      const r = await polykit.moodle.createForumDiscussion({ forumId: Number(sel.value), subject, message });
+      const btn = $('btn-ws-post-disc');
+      if (btn.disabled) return undefined;
+      btn.disabled = true; // a second click would post it twice
+      const r = await polykit.moodle.createForumDiscussion({ forumId: Number(sel.value), subject, message })
+        .catch((err) => ({ success: false, message: err?.message }));
+      btn.disabled = false;
       if (r?.success) {
         toast('Discussion posted');
         $('ws-new-disc-subj').value = '';
@@ -248,6 +266,7 @@
       } else {
         toast(r?.message || 'Failed to create discussion');
       }
+      return undefined;
     });
 
     await loadDiscussions(Number(sel.value), forceRefresh);

@@ -15,8 +15,6 @@
   // app.js functions (late-bound, hoisted)
   function esc() { return appApi.esc.apply(this, arguments); }
   function toast() { return appApi.toast.apply(this, arguments); }
-  function switchView() { return appApi.switchView.apply(this, arguments); }
-  function loadStudyHub() { return appApi.loadStudyHub.apply(this, arguments); }
 
   // =========================================================================
   // STUDY HUB: QUIZ BANK PICKER (MOODLE QUIZ IMPORT)
@@ -277,9 +275,7 @@
     if (res.missingImages) summaryBits.push(`${res.missingImages} picture(s) missing`);
     if (res.deck?.title) summaryBits.push(`into "${res.deck.title}"`);
     toast(summaryBits.join(' · '));
-    state.studyNeedsRefresh = false;
-    if (state.view !== 'study') switchView('study');
-    await loadStudyHub(res.deck?.id);
+    if (res.deck?.id) await appApi.navigate.open({ kind: 'deck', id: res.deck.id });
   });
 
   return {

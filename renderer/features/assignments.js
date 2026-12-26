@@ -15,19 +15,19 @@
   // app.js functions (late-bound, hoisted)
   function courseColor() { return appApi.courseColor.apply(this, arguments); }
   function esc() { return appApi.esc.apply(this, arguments); }
-  function safeText() { return appApi.safeText.apply(this, arguments); }
   function formatBytes() { return appApi.formatBytes.apply(this, arguments); }
   function toast() { return appApi.toast.apply(this, arguments); }
   function copyText() { return appApi.copyText.apply(this, arguments); }
   function statusPill() { return appApi.statusPill.apply(this, arguments); }
-  function humanStatusLabel() { return appApi.humanStatusLabel.apply(this, arguments); }
-  function updateTasksBadge() { return appApi.updateTasksBadge.apply(this, arguments); }
-  function loadMoodleDashboard() { return appApi.loadMoodleDashboard.apply(this, arguments); }
+  function sanitizeMoodleHtml() { return appApi.sanitizeMoodleHtml.apply(this, arguments); }
+  function bindMoodleLinks() { return appApi.bindMoodleLinks.apply(this, arguments); }
+  function hydrateMoodleImages() { return appApi.hydrateMoodleImages.apply(this, arguments); }
   function isPinned() { return appApi.isPinned.apply(this, arguments); }
   function togglePinAssignment() { return appApi.togglePinAssignment.apply(this, arguments); }
-  function renderDashboard() { return appApi.renderDashboard.apply(this, arguments); }
-  function renderDashboardTodos() { return appApi.renderDashboardTodos.apply(this, arguments); }
-  function renderDeskCompanionCard() { return appApi.renderDeskCompanionCard.apply(this, arguments); }
+  /** Opens a starter or feedback document in PolyKit's reader; nothing for files it does not read. */
+  const readButton = (f) => (f.fileurl && appApi.documents?.canOpen({ name: f.filename, mimetype: f.mimetype })
+    ? `<button class="btn btn-sm" data-read-url="${esc(f.fileurl)}" data-read-name="${esc(f.filename)}">Read</button>`
+    : '');
 
   // =========================================================================
   // MOODLE HUB: ASSIGNMENTS & GUARDED DIRECT SUBMISSION
@@ -43,34 +43,70 @@
   }
 
 
+  const listNote = (text) => `<div class="moodle-list-note">${esc(text)}</div>`;
+  const noRules = { drafts: true, statement: '', files: true, maxFiles: 0, maxBytes: 0, types: [], text: true, wordLimit: 0, other: false };
+  const rulesOf = (a) => a.rules || noRules;
+  const dueOf = (a) => Number(a.effective_duedate || a.duedate || 0);
+
   async function loadAssignments(force = false) {
-    state.stale.delete('assignments');
     if (state.assignments.length) renderAssignMasterList();
-    else $('assign-master-list').innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-tertiary);">Loading assignments...</div>`;
-    const res = await polykit.moodle.assignments({ force });
-    if (!res.success) {
-      toast(res.message || 'Failed to load assignments');
+    else $('assign-master-list').innerHTML = listNote('Loading assignments…');
+    // The list comes in one request. What was handed in takes one for each assignment, so it follows on its own.
+    const res = await polykit.moodle.assignments({ force, quick: !force });
+    if (!res?.success) {
+      if (state.assignments.length) toast(res?.message || 'Could not load assignments.');
+      else {
+        $('assign-master-list').innerHTML = `${listNote(res?.message || 'Could not load assignments.')}<div class="moodle-list-note"><button type="button" class="btn btn-sm" id="btn-assign-retry">Try Again</button></div>`;
+        $('btn-assign-retry').onclick = () => loadAssignments(true);
+      }
       return;
     }
-    state.assignments = res.assignments || [];
+    if (force && res.stale) toast(res.message);
+    const known = new Map(state.assignments.map((a) => [a.id, a.submission_status]));
+    state.assignments = (res.assignments || []).map((a) => {
+      const status = a.submission_status || known.get(a.id) || null;
+      return { ...a, submission_status: status, checkingStatus: !status && !a.nosubmissions };
+    });
+    showAssignments();
+    hydrateMissingAssignmentStatuses(force);
+  }
 
+  let revealId = null; // the assignment to bring into view in the list
+
+  /** Chooses the assignment the page opens on when it is drawn next. A filter must not hide it. */
+  function openNext(id) {
+    state.selectedAssignId = id;
+    revealId = id;
+    for (const filter of ['assign-search', 'assign-course-filter', 'assign-status-filter']) $(filter).value = '';
+  }
+
+  function reveal(block = 'center') {
+    if (!revealId || revealId !== state.selectedAssignId) return;
+    const row = $('assign-master-list').querySelector('.master-item.selected');
+    if (!row?.getClientRects().length) return; // the page is not on screen yet: the next draw does it
+    row.scrollIntoView({ block });
+    // Its place in the list can still change when the status arrives.
+    if (!state.assignments.find((a) => a.id === revealId)?.checkingStatus) revealId = null;
+  }
+
+  /** Draws the page from `state.assignments`, and opens the first one when none is open. */
+  function showAssignments() {
     const sel = $('assign-course-filter');
     const prevVal = sel.value;
     const map = new Map();
     state.assignments.forEach((a) => map.set(a.course_id, a.course_shortname || a.course_name));
-    sel.innerHTML =
-      `<option value="">All Courses</option>` +
-      Array.from(map.entries())
-        .map(([id, name]) => `<option value="${id}">${esc(name)}</option>`)
-        .join('');
-    if (prevVal) sel.value = prevVal;
-
+    sel.innerHTML = `<option value="">All Courses</option>${Array.from(map.entries())
+      .map(([id, name]) => `<option value="${id}">${esc(name)}</option>`)
+      .join('')}`;
+    if (prevVal && map.has(Number(prevVal))) sel.value = prevVal;
     renderAssignMasterList();
-    renderDeskCompanionCard();
-    if (state.assignments.length && !state.selectedAssignId) {
+    const open = state.assignments.find((a) => a.id === state.selectedAssignId);
+    if (open) {
+      // A refresh must not take the text box away from someone who is typing in it.
+      if (revealId === open.id || !$('assign-detail-pane').contains(document.activeElement)) selectAssignment(open.id);
+    } else if (state.assignments.length) {
       selectAssignment(state.assignments[0].id);
     }
-    hydrateMissingAssignmentStatuses(force);
   }
 
 
@@ -92,8 +128,10 @@
 
   async function hydrateMissingAssignmentStatuses(force = false) {
     const runId = ++assignHydrateRun;
-    const missing = state.assignments.filter((a) => !a.nosubmissions && !a.submission_status);
+    const isOpen = (a) => Number(a.id === state.selectedAssignId);
+    const missing = state.assignments.filter((a) => !a.nosubmissions && !a.submission_status).sort((a, b) => isOpen(b) - isOpen(a));
     if (!missing.length) return;
+    for (const a of missing) a.checkingStatus = true;
 
     const batchSize = 6;
     for (let i = 0; i < missing.length; i += batchSize) {
@@ -106,12 +144,9 @@
             if (stRes?.success && stRes.status) {
               a.submission_status = stRes.status;
               syncAssignExtension(a, a.submission_status);
-            } else {
-              a.submission_status = { status: 'new', grading_status: 'notgraded' };
             }
-          } catch {
-            a.submission_status = { status: 'new', grading_status: 'notgraded' };
-          }
+          } catch {} // stays unknown, and says so
+          a.checkingStatus = false;
         })
       );
       if (runId !== assignHydrateRun) return;
@@ -124,89 +159,72 @@
 
   function renderAssignMasterItem(a) {
     const pinned = isPinned(a.id);
+    const due = a.extension_duedate_formatted ? `Extended to ${a.extension_duedate_formatted}` : a.duedate_formatted || 'No due date';
     return `
       <div class="master-item ${a.id === state.selectedAssignId ? 'selected' : ''}" data-aid="${a.id}" style="--course-color: ${courseColor(a.course_shortname)};">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:3px;">
-          <span class="mono" style="font-size:10.5px; color:var(--text-tertiary);">${esc(a.course_shortname)}</span>
-          <div class="row-flex" style="gap:4px;">
+        <div class="moodle-item-top">
+          <span class="mono moodle-item-code">${esc(a.course_shortname)}</span>
+          <span class="row-flex">
             ${statusPill(a)}
-            <button type="button" class="btn btn-pin btn-xs ${pinned ? 'pinned' : ''}" data-master-pin="${a.id}" title="${pinned ? 'Unpin' : 'Pin'}">★</button>
-          </div>
+            <button type="button" class="btn btn-pin btn-xs ${pinned ? 'pinned' : ''}" data-master-pin="${a.id}" title="${pinned ? 'Unpin from Today' : 'Pin to Today'}" aria-pressed="${pinned}">${pinned ? '★' : '☆'}</button>
+          </span>
         </div>
-        <div style="font-weight:600; font-size:13px; margin-bottom:2px;">${esc(a.name)}</div>
-        <div style="font-size:11px; color:var(--text-secondary);">${esc(a.extension_duedate_formatted ? `Extended: ${a.extension_duedate_formatted}` : safeText(a.duedate_formatted, 'No due date'))}</div>
+        <div class="moodle-item-name">${esc(a.name)}</div>
+        <div class="moodle-item-sub">${esc(due)}</div>
       </div>
     `;
   }
 
+  const isDone = (a) => a.submission_status?.status === 'submitted' || a.submission_status?.grading_status === 'graded';
+
+  /** The heading an assignment is listed under. Work that is late and work that is due soon are different problems. */
+  function groupOf(a) {
+    if (isPinned(a.id)) return 'Pinned';
+    if (isDone(a)) return 'Submitted';
+    const due = dueOf(a);
+    if (!due) return 'No Due Date';
+    const hours = (due * 1000 - Date.now()) / 3600000;
+    if (hours < 0) return a.submission_status ? 'Overdue' : 'Due Date Passed'; // nothing to hand in, or not known yet
+    if (hours <= 48) return 'Due Within 48 Hours';
+    return hours <= 168 ? 'This Week' : 'Later';
+  }
+  const GROUPS = ['Pinned', 'Due Within 48 Hours', 'This Week', 'Later', 'No Due Date', 'Overdue', 'Due Date Passed', 'Submitted'];
 
   function renderAssignMasterList() {
-    const q = ($('assign-search').value || '').toLowerCase();
+    const q = ($('assign-search').value || '').trim().toLowerCase();
     const cid = $('assign-course-filter').value;
     const stF = $('assign-status-filter').value;
 
     const list = state.assignments.filter((a) => {
       if (cid && String(a.course_id) !== cid) return false;
       if (stF === 'pinned' && !isPinned(a.id)) return false;
-      const st = a.submission_status?.status || 'new';
-      if (stF === 'unsubmitted' && (st === 'submitted' || a.nosubmissions)) return false;
-      if (stF === 'draft' && st !== 'draft') return false;
-      if (stF === 'submitted' && st !== 'submitted') return false;
-      if (q) {
-        const hay = `${a.name} ${a.course_shortname} ${a.course_name} ${a.intro_text}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      if (stF === 'unsubmitted' && (isDone(a) || a.nosubmissions)) return false;
+      if (stF === 'draft' && a.submission_status?.status !== 'draft') return false;
+      if (stF === 'submitted' && !isDone(a)) return false;
+      return !q || `${a.name} ${a.course_shortname} ${a.course_name} ${a.intro_text}`.toLowerCase().includes(q);
     });
 
     const box = $('assign-master-list');
     if (!list.length) {
-      box.innerHTML = `<div style="padding:24px; text-align:center; color:var(--text-tertiary);">No assignments match.</div>`;
+      box.innerHTML = listNote(state.assignments.length ? 'No assignments match.' : 'Your courses have no assignments yet.');
+      if (!state.assignments.length) $('assign-detail-pane').innerHTML = '';
       return;
     }
 
-    const pinnedGroup = [];
-    const due48h = [];
-    const thisWeek = [];
-    const later = [];
-    const submitted = [];
-
-    for (const a of list) {
-      if (isPinned(a.id)) {
-        pinnedGroup.push(a);
-        continue;
-      }
-      const st = a.submission_status?.status;
-      if (st === 'submitted') {
-        submitted.push(a);
-      } else if (a.hours_left !== null && a.hours_left !== undefined && a.hours_left <= 48) {
-        due48h.push(a);
-      } else if (a.hours_left !== null && a.hours_left !== undefined && a.hours_left <= 168) {
-        thisWeek.push(a);
-      } else {
-        later.push(a);
-      }
-    }
-
-    const sections = [
-      { label: 'Pinned', items: pinnedGroup, urgent: false },
-      { label: 'Due within 48h', items: due48h, urgent: true },
-      { label: 'This Week', items: thisWeek, urgent: false },
-      { label: 'Later', items: later, urgent: false },
-      { label: 'Submitted', items: submitted, urgent: false },
-    ].filter((sec) => sec.items.length > 0);
-
-    box.innerHTML = sections
-      .map(
-        (sec) => `
-        <div class="master-group-label ${sec.urgent ? 'urgent' : ''}">${esc(sec.label)} (${sec.items.length})</div>
-        ${sec.items.map(renderAssignMasterItem).join('')}
-      `
-      )
-      .join('');
+    const groups = new Map(GROUPS.map((label) => [label, []]));
+    for (const a of list) groups.get(groupOf(a)).push(a);
+    const byDue = (x, y) => (dueOf(x) || Infinity) - (dueOf(y) || Infinity);
+    const urgent = new Set(['Due Within 48 Hours', 'Overdue']);
+    const past = new Set(['Overdue', 'Due Date Passed', 'Submitted']);
+    box.innerHTML = [...groups].filter(([, items]) => items.length).map(([label, items]) => `
+        <div class="master-group-label ${urgent.has(label) ? 'urgent' : ''}">${label} (${items.length})</div>
+        ${items.sort((x, y) => (past.has(label) ? byDue(y, x) : byDue(x, y))).map(renderAssignMasterItem).join('')}`).join('');
 
     box.querySelectorAll('.master-item').forEach((el) => {
-      el.addEventListener('click', () => selectAssignment(Number(el.dataset.aid)));
+      el.addEventListener('click', () => {
+        revealId = null;
+        selectAssignment(Number(el.dataset.aid));
+      });
     });
     box.querySelectorAll('[data-master-pin]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -223,28 +241,50 @@
   });
 
 
+  // What has been changed here and not sent to Moodle yet, for one assignment.
+  const stagedOf = (id) => state.stagedFilesByAssign.get(id) || [];
+  const droppedOf = (id) => state.removedFilesByAssign.get(id) || new Set();
+  const savedFiles = (a) => a.submission_status?.submitted_files || [];
+  const keptFiles = (a) => {
+    const names = new Set(stagedOf(a.id).map((f) => f.name)); // a new file replaces the saved one with its name
+    return savedFiles(a).filter((f) => !droppedOf(a.id).has(f.filename) && !names.has(f.filename));
+  };
+  const textOf = (a) => state.onlineTextByAssign.get(a.id) ?? a.submission_status?.online_text ?? '';
+  const textChanged = (a) => state.onlineTextByAssign.has(a.id) && textOf(a).trim() !== String(a.submission_status?.online_text || '').trim();
+  const hasChanges = (a) => Boolean(stagedOf(a.id).length || droppedOf(a.id).size || textChanged(a));
+  const wordCount = (text) => (String(text).trim().match(/\S+/g) || []).length;
+
+  /** The unsent changes in the form the main process takes. Parts that did not change are left out. */
+  const changesOf = (a) => ({
+    assignId: a.id,
+    onlineText: textChanged(a) ? textOf(a) : null,
+    filePaths: stagedOf(a.id).map((f) => f.path),
+    keepFiles: droppedOf(a.id).size ? keptFiles(a).map((f) => f.filename) : null,
+  });
+  function afterSave(a, status) {
+    state.stagedFilesByAssign.delete(a.id);
+    state.removedFilesByAssign.delete(a.id);
+    state.onlineTextByAssign.delete(a.id);
+    a.submission_status = status || null; // null: asked again when the page draws
+  }
+
   function openSubmitConfirmSheet(assign) {
     state.pendingSubmitAssignId = assign.id;
-    const staged = state.stagedFilesByAssign.get(assign.id) || [];
-    const uploaded = assign.submission_status?.submitted_files || [];
-    const totalFiles = staged.length + uploaded.length;
+    const rules = rulesOf(assign);
+    const files = [...keptFiles(assign).map((f) => f.filename), ...stagedOf(assign.id).map((f) => f.name)];
+    const words = wordCount(textOf(assign));
+    const canChange = !rules.drafts && !assign.cutoffdate;
     $('submit-confirm-title').textContent = `Submit "${assign.name}"?`;
     $('submit-confirm-summary').innerHTML = `
       <div><strong>Course:</strong> ${esc(assign.course_shortname)}</div>
-      <div style="margin-top:4px;"><strong>Files ready:</strong> ${
-        totalFiles
-          ? esc([...uploaded.map((f) => f.filename), ...staged.map((f) => f.name)].join(', '))
-          : 'Online text / previously saved Moodle draft'
-      }</div>
-      ${
-        staged.length
-          ? `<div style="margin-top:6px; color:var(--amber); font-size:12px;">Note: Any newly staged local files will be uploaded as a draft first, then finalized for grading.</div>`
-          : ''
-      }
-    `;
+      ${files.length ? `<div><strong>Files:</strong> ${esc(files.join(', '))}</div>` : ''}
+      ${words ? `<div><strong>Written answer:</strong> ${words} word${words === 1 ? '' : 's'}</div>` : ''}
+      <div class="moodle-confirm-note">${canChange ? 'You can still change it on Moodle after this.' : 'After this, only your teacher can reopen it.'}</div>`;
+    $('submit-confirm-statement').textContent = rules.statement || 'This is my own work and it is ready to be graded.';
     $('submit-confirm-checkbox').checked = false;
     $('btn-confirm-submit-final').disabled = true;
     $('submit-confirm-sheet').classList.remove('hidden');
+    $('submit-confirm-checkbox').focus();
   }
 
 
@@ -264,159 +304,148 @@
 
 
   $('btn-confirm-submit-final')?.addEventListener('click', async () => {
-    const assignId = state.pendingSubmitAssignId;
-    if (!assignId) return;
+    const a = state.assignments.find((x) => x.id === state.pendingSubmitAssignId);
     const btn = $('btn-confirm-submit-final');
+    if (!a || btn.disabled) return;
     btn.disabled = true;
-    btn.textContent = 'Submitting...';
-
-    const staged = state.stagedFilesByAssign.get(assignId) || [];
-    const onlineText = state.onlineTextByAssign.get(assignId) || '';
-
-    if (staged.length || onlineText.trim()) {
-      const draftRes = await polykit.moodle.saveDraft({
-        assignId,
-        onlineText: onlineText.trim() || null,
-        filePaths: staged.map((f) => f.path),
-      });
-      if (!draftRes?.success) {
-        btn.disabled = false;
-        btn.textContent = 'Submit Assignment';
-        toast(draftRes?.message || 'Failed to upload staged files before submission');
-        return;
-      }
-    }
-
-    const subRes = await polykit.moodle.submitAssignment({ assignId, confirm: true });
-    btn.disabled = false;
+    btn.textContent = 'Submitting…';
+    const res = await polykit.moodle.submitAssignment({ ...changesOf(a), confirm: true })
+      .catch((err) => ({ success: false, message: err?.message }));
     btn.textContent = 'Submit Assignment';
-
-    if (!subRes?.success) {
-      toast(subRes?.message || 'Submission failed');
+    if (!res?.success) {
+      btn.disabled = false;
+      toast(res?.message || 'Moodle did not accept the submission.');
       return;
     }
-
-    state.stagedFilesByAssign.delete(assignId);
-    const target = state.assignments.find((x) => x.id === assignId);
-    if (target && subRes.status) target.submission_status = subRes.status;
+    afterSave(a, res.status);
     closeSubmitConfirmSheet();
-    toast('Assignment submitted for grading');
+    toast('Submitted to Moodle.');
     renderAssignMasterList();
-    selectAssignment(assignId);
-    loadMoodleDashboard(true).then(renderDashboard);
+    if (state.selectedAssignId === a.id) selectAssignment(a.id);
   });
 
 
+  /** How long until (or since) the due date, in words. */
+  function dueIn(a) {
+    const due = dueOf(a);
+    if (!due) return '';
+    const hours = (due * 1000 - Date.now()) / 3600000;
+    const n = Math.abs(hours);
+    const text = n < 1 ? 'less than an hour' : n < 48 ? `${Math.round(n)} hour${Math.round(n) === 1 ? '' : 's'}` : `${Math.round(n / 24)} days`;
+    if (hours >= 0) return `in ${text}`;
+    return isDone(a) ? '' : `${text} ago`;
+  }
+
+  const fileRow = (name, sub, actions, cls = '') => `
+    <div class="staged-file-row ${cls}">
+      <div class="moodle-file-name"><strong>${esc(name)}</strong>${sub ? `<span class="mono">${esc(sub)}</span>` : ''}</div>
+      <div class="row-flex">${actions}</div>
+    </div>`;
+  const downloadButton = (f) => (f.fileurl ? `<button type="button" class="btn btn-sm" data-dl-url="${esc(f.fileurl)}" data-dl-name="${esc(f.filename)}">Download</button>` : '');
+
+  function submissionHtml(a) {
+    const st = a.submission_status;
+    const rules = rulesOf(a);
+    if (a.nosubmissions) return '<div class="card moodle-quiet">Nothing to hand in here: your teacher grades this one without a submission on Moodle.</div>';
+    if (a.checkingStatus) return '<div class="card moodle-quiet" id="assign-status-wait">Asking Moodle for your submission…</div>';
+    if (!st) {
+      return '<div class="card moodle-quiet">Moodle did not say what you have submitted. <button type="button" class="btn btn-sm" id="btn-assign-status-retry">Try Again</button></div>';
+    }
+    const answer = st.online_text_html || '';
+    const readOnly = (note) => `
+      <div class="submission-workspace">
+        <div class="section-heading"><span>Your Submission</span></div>
+        <div class="moodle-quiet">${note}</div>
+        ${savedFiles(a).map((f) => fileRow(f.filename, formatBytes(f.filesize), `${readButton(f)}${downloadButton(f)}`)).join('')}
+        ${answer ? `<div class="brief-box course-mod-rich">${sanitizeMoodleHtml(answer)}</div>` : ''}
+      </div>`;
+    if (!st.can_edit) {
+      if (st.status === 'submitted') return readOnly('Submitted. To change it, ask your teacher to reopen it.');
+      if (st.locked) return readOnly('Your teacher has locked submissions for this assignment.');
+      const now = Date.now() / 1000;
+      if (Number(a.allowsubmissionsfromdate) > now) return readOnly('Submissions are not open yet.');
+      return readOnly('Submissions are closed.');
+    }
+    const limits = [
+      rules.maxFiles ? (rules.maxFiles === 1 ? 'One file' : `Up to ${rules.maxFiles} files`) : '',
+      rules.maxBytes ? `${formatBytes(rules.maxBytes)} each` : '',
+      rules.types.length ? rules.types.join(', ') : '',
+    ].filter(Boolean).join(' · ');
+    const files = !rules.files ? '' : `
+        ${savedFiles(a).map((f) => {
+          if (stagedOf(a.id).some((x) => x.name === f.filename)) return fileRow(f.filename, 'Will be replaced', '', 'is-leaving');
+          return droppedOf(a.id).has(f.filename)
+            ? fileRow(f.filename, 'Will be removed', `<button type="button" class="btn btn-sm" data-restore-file="${esc(f.filename)}">Undo</button>`, 'is-leaving')
+            : fileRow(f.filename, `${formatBytes(f.filesize)} · on Moodle`, `${readButton(f)}${downloadButton(f)}<button type="button" class="btn btn-ghost btn-sm" data-drop-file="${esc(f.filename)}" aria-label="Remove ${esc(f.filename)}" title="Remove">✕</button>`);
+        }).join('')}
+        ${stagedOf(a.id).map((f, idx) => fileRow(f.name, `${formatBytes(f.size)} · not on Moodle yet`, `<button type="button" class="btn btn-ghost btn-sm" data-remove-staged="${idx}" aria-label="Remove ${esc(f.name)}" title="Remove">✕</button>`, 'is-new')).join('')}
+        <div class="dropzone" id="assign-dropzone">
+          <button type="button" class="btn btn-sm" id="btn-assign-pick-files">Choose Files…</button>
+          <span>or drop them anywhere on this page</span>
+          ${limits ? `<div class="moodle-quiet">${esc(limits)}</div>` : ''}
+        </div>`;
+    const text = !rules.text ? '' : `
+        <label class="field-label" for="assign-online-text">Written Answer</label>
+        <textarea class="textarea" id="assign-online-text" rows="6" placeholder="Write or paste your answer…">${esc(textOf(a))}</textarea>
+        <div class="moodle-quiet" id="assign-word-count"></div>`;
+    return `
+      <div class="submission-workspace">
+        <div class="section-heading"><span>Your Submission</span></div>
+        ${st.status === 'submitted' ? '<div class="moodle-quiet">Submitted. You can still change it.</div>' : ''}
+        ${files}
+        ${text}
+        ${rules.other ? '<div class="moodle-quiet">This assignment also takes a kind of submission that only works on the Moodle website.</div>' : ''}
+        <div class="row-flex moodle-submit-row">
+          <span class="moodle-quiet" id="assign-unsaved"></span>
+          ${rules.drafts ? '<button type="button" class="btn btn-sm" id="btn-assign-save-draft">Save Draft to Moodle</button>' : ''}
+          <button type="button" class="btn btn-primary btn-sm" id="btn-assign-submit-grading">${st.status === 'submitted' ? 'Submit Changes…' : 'Submit for Grading…'}</button>
+        </div>
+      </div>`;
+  }
+
+  /** Opens one assignment. All that is known shows at once; what was handed in follows when Moodle has answered. */
   async function selectAssignment(assignId) {
     state.selectedAssignId = assignId;
-    const a = state.assignments.find((x) => x.id === assignId);
+    const find = () => state.assignments.find((x) => x.id === assignId);
+    const chosen = find();
+    const ask = chosen && !chosen.submission_status && !chosen.nosubmissions;
+    if (ask) chosen.checkingStatus = true;
     renderAssignMasterList();
+    if (!chosen) return;
+    drawAssignment(chosen);
+    reveal();
+    if (!ask) return;
+
+    const stRes = await polykit.moodle.submissionStatus(assignId, false).catch(() => null);
+    const a = find(); // a sync can have brought a new list meanwhile
     if (!a) return;
-
-    if (!a.submission_status && !a.nosubmissions) {
-      $('assign-detail-pane').innerHTML = `<div style="color:var(--text-tertiary); padding-top:40px;">Fetching live submission status...</div>`;
-      const stRes = await polykit.moodle.submissionStatus(assignId, false);
-      if (stRes.success) {
-        a.submission_status = stRes.status;
-        syncAssignExtension(a, a.submission_status);
-        renderAssignMasterList();
-      }
+    a.checkingStatus = false;
+    if (stRes?.success && !a.submission_status) {
+      a.submission_status = stRes.status;
+      syncAssignExtension(a, a.submission_status);
     }
+    renderAssignMasterList();
+    if (state.selectedAssignId !== assignId) return; // another one was opened meanwhile
+    if ($('assign-status-wait')) drawAssignment(a);
+    reveal('nearest');
+  }
 
+  function drawAssignment(a) {
+    const pane = $('assign-detail-pane');
     const st = a.submission_status;
     const pinned = isPinned(a.id);
-    const stagedFiles = state.stagedFilesByAssign.get(a.id) || [];
-    const draftOnlineText = state.onlineTextByAssign.get(a.id) || '';
-    const isSubmitted = st?.status === 'submitted';
-
-    const filesHtml = (a.attachments || []).length
-      ? `<div style="margin-top: 18px;">
-          <div class="field-label">Attached Starter Files &amp; Rubrics</div>
-          <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
-            ${a.attachments
-              .map(
-                (f) => `
-                <div class="card" style="padding:10px 12px; display:flex; justify-content:space-between; align-items:center;">
-                  <span style="font-weight:500;">${esc(f.filename)}</span>
-                  <button class="btn btn-sm" data-dl-url="${esc(f.fileurl)}" data-dl-name="${esc(f.filename)}">Download</button>
-                </div>
-              `
-              )
-              .join('')}
-          </div>
-        </div>`
-      : '';
-
-    const submittedFilesHtml = st?.submitted_files?.length
-      ? `<div style="margin-top: 14px;">
-          <div class="field-label">Saved on Moodle</div>
-          <div style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;">
-            ${st.submitted_files.map((f) => `<span class="pill pill-submitted">${esc(f.filename)}</span>`).join('')}
-          </div>
-        </div>`
-      : '';
-
-    const stagedListHtml = stagedFiles.length
-      ? `<div style="display:flex; flex-direction:column; gap:6px;">
-          ${stagedFiles
-            .map(
-              (f, idx) => `
-              <div class="staged-file-row">
-                <div style="min-width:0;">
-                  <div style="font-weight:600; font-size:12.5px; overflow:hidden; text-overflow:ellipsis;">${esc(f.name)}</div>
-                  <div class="mono" style="font-size:10.5px; color:var(--text-tertiary);">${formatBytes(f.size)}</div>
-                </div>
-                <button type="button" class="btn btn-ghost btn-xs" data-remove-staged="${idx}" title="Remove file">✕</button>
-              </div>
-            `
-            )
-            .join('')}
-        </div>`
-      : '';
-
-    const submissionWorkspaceHtml = a.nosubmissions
-      ? `<div class="card" style="margin-top:18px; color:var(--text-secondary); font-size:12.5px;">This Moodle item does not accept file or text submissions.</div>`
-      : `
-        <div class="submission-workspace">
-          <div class="section-heading" style="margin-bottom:0;">
-            <span>Direct Submission Workspace</span>
-            ${statusPill(a)}
-          </div>
-          ${
-            isSubmitted
-              ? `<div style="font-size:12.5px; color:var(--green);">Submitted to Moodle. You can still attach updated files as a draft if your course allows resubmissions.</div>`
-              : ''
-          }
-          <div class="dropzone" id="assign-dropzone">
-            <div style="font-weight:600; font-size:13px;">Drag &amp; drop files here to upload</div>
-            <div style="font-size:12px; color:var(--text-tertiary); margin:4px 0 10px;">Files stage locally until you save a draft or submit to Moodle.</div>
-            <button type="button" class="btn btn-sm" id="btn-assign-pick-files">Choose Files...</button>
-          </div>
-          ${stagedListHtml}
-          <details ${draftOnlineText ? 'open' : ''}>
-            <summary style="cursor:pointer; font-size:12px; font-weight:600; color:var(--text-secondary); user-select:none;">Online Text Response (Optional)</summary>
-            <textarea class="textarea" id="assign-online-text" placeholder="Write or paste your online text submission..." style="margin-top:8px;">${esc(draftOnlineText)}</textarea>
-          </details>
-          <div class="wrap-flex" style="justify-content:flex-end;">
-            <button type="button" class="btn btn-sm" id="btn-assign-save-draft">Save Draft to Moodle</button>
-            <button type="button" class="btn btn-primary btn-sm" id="btn-assign-submit-grading">Submit for Grading...</button>
-          </div>
-        </div>
-      `;
-
-    const inTasks = (state.todos || []).some(
-      (t) => Number(t.assignmentId) === Number(a.id) || String(t.title || '').trim().toLowerCase() === String(a.name || '').trim().toLowerCase()
-    );
-    $('assign-detail-pane').innerHTML = `
+    const inTasks = () => (state.todos || []).some((t) => Number(t.assignmentId) === Number(a.id));
+    const graded = st?.grading_status === 'graded';
+    pane.innerHTML = `
       <div class="assign-detail-inner">
-        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:14px; margin-bottom:16px; flex-wrap:wrap;">
+        <div class="moodle-detail-head">
           <div>
-            <div class="mono" style="font-size:11.5px; color:${courseColor(a.course_shortname)}; font-weight:600;">${esc(a.course_shortname)} · Assignment #${a.id}</div>
-            <h2 style="font-family:var(--font-display); font-size:26px; font-weight:700; letter-spacing:-0.02em; margin-top:4px; line-height:1.15;">${esc(a.name)}</h2>
+            <div class="mono moodle-detail-code" style="color:${courseColor(a.course_shortname)};">${esc(a.course_shortname)}</div>
+            <h2>${esc(a.name)}</h2>
           </div>
-          <div class="wrap-flex" style="flex-shrink:0;">
+          <div class="wrap-flex">
             <button type="button" class="btn btn-pin btn-sm ${pinned ? 'pinned' : ''}" id="btn-pin-assign">${pinned ? '★ Pinned' : '☆ Pin'}</button>
-            <button type="button" class="btn btn-sm ${inTasks ? 'btn-ghost' : ''}" id="btn-assign-add-todo">${inTasks ? '✓ In Tasks' : '+ Add to Tasks'}</button>
+            <button type="button" class="btn btn-sm" id="btn-assign-add-todo"${inTasks() ? ' disabled' : ''}>${inTasks() ? '✓ In Tasks' : '+ Add to Tasks'}</button>
             <button type="button" class="btn btn-sm" id="btn-assign-add-outlook">+ Calendar</button>
             <button type="button" class="btn btn-ai btn-sm" id="btn-copy-ide-prompt">Copy AI Prompt</button>
             <button type="button" class="btn btn-sm" id="btn-open-assign-web">Moodle ↗</button>
@@ -424,92 +453,63 @@
         </div>
 
         <div class="assign-meta-grid">
-          <div class="card" style="padding:12px 14px;">
-            <div class="field-label">Submission Status</div>
-            <div style="font-weight:700; margin-top:2px;">${esc(humanStatusLabel(st))}</div>
+          <div class="card">
+            <div class="field-label">Status</div>
+            <div>${statusPill(a)}</div>
           </div>
-          <div class="card" style="padding:12px 14px;">
-            <div class="field-label">Due Date</div>
-            <div class="mono" style="font-size:12px; margin-top:2px;">${esc(safeText(a.duedate_formatted, 'None'))}</div>
-            ${st?.extension_duedate_formatted ? `<div class="mono" style="font-size:11px; color:var(--green); margin-top:3px;">Extended: ${esc(st.extension_duedate_formatted)}</div>` : ''}
+          <div class="card">
+            <div class="field-label">Due</div>
+            <div>${esc(st?.extension_duedate_formatted || a.duedate_formatted || 'No due date')}</div>
+            <div class="moodle-quiet">${esc([st?.extension_duedate_formatted ? 'Extended for you' : '', dueIn(a)].filter(Boolean).join(' · '))}</div>
           </div>
-          <div class="card" style="padding:12px 14px;">
-            <div class="field-label">Grading</div>
-            <div style="font-weight:600; margin-top:2px;">${esc(safeText(st?.grade, st?.grading_status === 'graded' ? 'Graded' : 'Not Graded'))}</div>
+          <div class="card">
+            <div class="field-label">Grade</div>
+            <div>${esc(st?.grade || (graded ? 'Graded' : a.checkingStatus ? 'Checking…' : 'Not graded yet'))}</div>
           </div>
         </div>
 
-        <div class="field-label">Assignment Brief</div>
-        <div class="brief-box" style="margin-top:6px;">${esc(safeText(a.intro_text, 'No written description provided in Moodle.'))}</div>
+        ${st?.feedback_text || st?.feedback_files?.length ? `
+          <div class="field-label">Teacher's Feedback</div>
+          ${st.feedback_text ? `<div class="brief-box is-plain">${esc(st.feedback_text)}</div>` : ''}
+          ${(st.feedback_files || []).map((f) => fileRow(f.filename, f.kind === 'annotated_pdf' ? 'Annotated PDF' : '', `${readButton(f)}${downloadButton(f)}`)).join('')}` : ''}
 
-        ${filesHtml}
-        ${submittedFilesHtml}
+        <div class="field-label">Instructions</div>
+        <div class="brief-box course-mod-rich" id="assign-brief">${sanitizeMoodleHtml(a.intro_html || '') || '<span class="moodle-quiet">Your teacher left no instructions on Moodle.</span>'}</div>
+        ${a.attachments?.length ? `
+          <div class="field-label">Attached Files</div>
+          ${a.attachments.map((f) => fileRow(f.filename, f.filesize ? formatBytes(f.filesize) : '', `${readButton(f)}${downloadButton(f)}`)).join('')}` : ''}
 
-        ${
-          st?.feedback_text || (st?.feedback_files || []).length
-            ? `<div style="margin-top:18px;">
-                <div class="field-label" style="color:var(--green);">Instructor Feedback</div>
-                ${st?.feedback_text ? `<div class="brief-box" style="margin-top:6px; border-color:var(--green-soft);">${esc(st.feedback_text)}</div>` : ''}
-                ${
-                  (st?.feedback_files || []).length
-                    ? `<div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
-                        ${st.feedback_files
-                          .map(
-                            (f) => `
-                            <div class="card" style="padding:10px 12px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                              <div style="display:flex; align-items:center; gap:8px; min-width:0;">
-                                <span style="font-weight:500; overflow:hidden; text-overflow:ellipsis;">${esc(f.filename)}</span>
-                                ${f.kind === 'annotated_pdf' ? `<span class="pill pill-submitted" style="font-size:10.5px;">Annotated PDF</span>` : ''}
-                              </div>
-                              ${f.fileurl ? `<button class="btn btn-sm" data-dl-url="${esc(f.fileurl)}" data-dl-name="${esc(f.filename)}">Download</button>` : ''}
-                            </div>
-                          `
-                          )
-                          .join('')}
-                      </div>`
-                    : ''
-                }
-              </div>`
-            : ''
-        }
-
-        ${submissionWorkspaceHtml}
-      </div>
-    `;
+        ${submissionHtml(a)}
+      </div>`;
+    bindMoodleLinks(pane);
+    hydrateMoodleImages(pane);
 
     $('btn-open-assign-web').onclick = () => polykit.window.openExternal(a.url);
     $('btn-pin-assign').onclick = () => togglePinAssignment(a.id);
     $('btn-copy-ide-prompt').onclick = () => copyAssignmentAiPrompt(a);
+    const retry = $('btn-assign-status-retry');
+    if (retry) retry.onclick = () => selectAssignment(a.id);
 
-    $('btn-assign-add-todo').onclick = async () => {
-      const already = (state.todos || []).some(
-        (t) => Number(t.assignmentId) === Number(a.id) || String(t.title || '').trim().toLowerCase() === String(a.name || '').trim().toLowerCase()
-      );
-      if (already) {
-        toast('Already in Tasks');
-        return;
-      }
-      const due = a.duedate ? new Date(Number(a.duedate) * 1000) : null;
-      const dueDate = due && !Number.isNaN(due.getTime()) ? due.toISOString().slice(0, 10) : '';
-      const dueTime = due && !Number.isNaN(due.getTime()) ? due.toTimeString().slice(0, 5) : '';
+    $('btn-assign-add-todo').onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; // a second click would add it twice
+      const due = dueOf(a) ? new Date(dueOf(a) * 1000) : null;
+      const two = (n) => String(n).padStart(2, '0');
       const res = await polykit.tasks.create({
         title: a.name,
         courseCode: a.course_shortname,
-        dueDate,
-        dueTime,
-        priority: a.hours_left !== null && a.hours_left <= 48 ? 'high' : 'normal',
+        dueDate: due ? `${due.getFullYear()}-${two(due.getMonth() + 1)}-${two(due.getDate())}` : '',
+        dueTime: due ? `${two(due.getHours())}:${two(due.getMinutes())}` : '',
+        priority: due && due - Date.now() < 48 * 3600000 ? 'high' : 'normal',
         assignmentId: a.id,
       });
       if (res?.success) {
         state.todos = res.todos || [];
-        updateTasksBadge();
-        renderDashboardTodos();
-        const btn = $('btn-assign-add-todo');
-        if (btn) {
-          btn.textContent = '✓ In Tasks';
-          btn.classList.add('btn-ghost');
-        }
+        btn.textContent = '✓ In Tasks';
         toast('Added to Tasks');
+      } else {
+        btn.disabled = false;
+        toast(res?.message || 'Could not add it to Tasks.');
       }
     };
 
@@ -518,129 +518,163 @@
         item: {
           title: a.name,
           courseCode: a.course_shortname,
-          dueEpoch: a.duedate || null,
+          dueEpoch: dueOf(a) || null,
           notes: a.intro_text ? a.intro_text.slice(0, 240) : 'Moodle assignment',
           url: a.url,
         },
       });
-      if (res?.success) {
-        toast(
-          res.mode === 'web'
-            ? 'Opened in Outlook Web'
-            : res.mode === 'google'
-              ? 'Opened in Google Calendar'
-              : res.mode === 'export'
-                ? 'Saved .ics file'
-                : `Opened in ${res.app || 'Outlook'}`
-        );
-      } else if (!res?.canceled) {
-        toast(res?.message || 'Could not send to Outlook');
-      }
+      const opened = { web: 'Opened in Outlook Web', google: 'Opened in Google Calendar', export: 'Saved the .ics file' };
+      if (res?.success) toast(opened[res.mode] || `Opened in ${res.app || 'Outlook'}`);
+      else if (!res?.canceled) toast(res?.message || 'Could not add it to your calendar.');
     };
 
-    $('assign-detail-pane').querySelectorAll('[data-dl-url]').forEach((btn) => {
+    pane.querySelectorAll('[data-read-url]').forEach((btn) => {
+      btn.onclick = () => appApi.documents.open({ name: btn.dataset.readName, fileurl: btn.dataset.readUrl, courseId: a.course_id || undefined });
+    });
+    pane.querySelectorAll('[data-dl-url]').forEach((btn) => {
       btn.onclick = async () => {
         const res = await polykit.moodle.downloadFile(btn.dataset.dlUrl, btn.dataset.dlName);
         if (res.success) toast(`Saved ${btn.dataset.dlName}`);
         else if (!res.canceled) toast(res.message || 'Download failed');
       };
     });
+    wireSubmission(a, pane);
+  }
 
-    if (!a.nosubmissions) {
-      const dz = $('assign-dropzone');
-      const stageIncomingFiles = (files) => {
-        const cur = state.stagedFilesByAssign.get(a.id) || [];
-        for (const f of files) {
-          if (f && f.path && !cur.some((x) => x.path === f.path)) {
-            cur.push(f);
-          }
-        }
-        state.stagedFilesByAssign.set(a.id, cur);
+  function wireSubmission(a, pane) {
+    const submitBtn = $('btn-assign-submit-grading');
+    if (!submitBtn) return;
+    const rules = rulesOf(a);
+    const saveBtn = $('btn-assign-save-draft');
+    const area = $('assign-online-text');
+
+    const showState = () => {
+      const changed = hasChanges(a);
+      const something = keptFiles(a).length || stagedOf(a.id).length || textOf(a).trim() || rules.other;
+      $('assign-unsaved').textContent = changed ? 'Not on Moodle yet' : '';
+      if (saveBtn) saveBtn.disabled = !changed;
+      // Submitted already and nothing new: there is nothing to send again.
+      submitBtn.disabled = !something || (a.submission_status?.status === 'submitted' && !changed);
+      if (area) {
+        const words = wordCount(area.value);
+        $('assign-word-count').textContent = rules.wordLimit ? `${words} of ${rules.wordLimit} words` : words ? `${words} word${words === 1 ? '' : 's'}` : '';
+      }
+    };
+    showState();
+
+    /** Why Moodle would refuse this file, or ''. Named groups such as "document" are left for Moodle to judge. */
+    const refusal = (f) => {
+      if (rules.maxBytes && f.size > rules.maxBytes) return `"${f.name}" is too large. The limit is ${formatBytes(rules.maxBytes)}.`;
+      const plain = rules.types.length && rules.types.every((t) => t.startsWith('.'));
+      if (plain && !rules.types.some((t) => f.name.toLowerCase().endsWith(t.toLowerCase()))) return `"${f.name}" is not accepted here. This assignment takes ${rules.types.join(', ')}.`;
+      return '';
+    };
+
+    const stage = (picked) => {
+      const files = picked.filter((f) => {
+        const why = refusal(f);
+        if (why) toast(why);
+        return !why;
+      });
+      if (!files.length) return;
+      const cur = stagedOf(a.id).filter((x) => !files.some((f) => f.name === x.name));
+      const room = rules.maxFiles ? rules.maxFiles - cur.length - savedFiles(a).filter((f) => !droppedOf(a.id).has(f.filename) && !files.some((x) => x.name === f.filename)).length : Infinity;
+      if (files.length > room) toast(rules.maxFiles === 1 ? 'This assignment takes one file. Remove the other one first.' : `This assignment takes at most ${rules.maxFiles} files.`);
+      state.stagedFilesByAssign.set(a.id, [...cur, ...files.slice(0, Math.max(0, room))]);
+      if (state.selectedAssignId === a.id) selectAssignment(a.id);
+    };
+
+    // Files can be dropped anywhere on the open assignment. The box shows that they will be taken.
+    const dz = $('assign-dropzone');
+    const page = dz?.closest('.assign-detail-inner');
+    const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+    page?.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      dz.classList.add('drag-over');
+    });
+    page?.addEventListener('dragleave', (e) => {
+      if (!page.contains(e.relatedTarget)) dz.classList.remove('drag-over');
+    });
+    page?.addEventListener('drop', async (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dz.classList.remove('drag-over');
+      const added = [];
+      for (const file of [...e.dataTransfer.files]) { // copied: the list is emptied once this handler waits
+        const why = refusal(file);
+        const bytes = why ? null : await file.arrayBuffer().catch(() => null); // a folder has no bytes
+        const res = bytes ? await polykit.moodle.addDroppedFile({ name: file.name, bytes: new Uint8Array(bytes) }) : null;
+        if (res?.success) added.push(res.file);
+        else toast(why || res?.message || `"${file.name}" could not be read. If it is a folder, drop the files inside it.`);
+      }
+      if (added.length) stage(added);
+    });
+
+    $('btn-assign-pick-files')?.addEventListener('click', async () => {
+      const res = await polykit.moodle.pickFiles();
+      if (res?.success && res.files?.length) stage(res.files);
+      else if (res && !res.success) toast(res.message || 'Could not open the file window.');
+    });
+    pane.querySelectorAll('[data-remove-staged]').forEach((btn) => {
+      btn.onclick = () => {
+        state.stagedFilesByAssign.set(a.id, stagedOf(a.id).filter((_, idx) => idx !== Number(btn.dataset.removeStaged)));
         selectAssignment(a.id);
       };
+    });
+    const setDropped = (name, dropped) => {
+      const names = new Set(droppedOf(a.id));
+      if (dropped) names.add(name); else names.delete(name);
+      state.removedFilesByAssign.set(a.id, names);
+      selectAssignment(a.id);
+    };
+    pane.querySelectorAll('[data-drop-file]').forEach((btn) => { btn.onclick = () => setDropped(btn.dataset.dropFile, true); });
+    pane.querySelectorAll('[data-restore-file]').forEach((btn) => { btn.onclick = () => setDropped(btn.dataset.restoreFile, false); });
 
-      dz?.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        dz.classList.add('drag-over');
-      });
-      dz?.addEventListener('dragleave', () => dz.classList.remove('drag-over'));
-      dz?.addEventListener('drop', (e) => {
-        e.preventDefault();
-        dz.classList.remove('drag-over');
-        const dropped = Array.from(e.dataTransfer?.files || [])
-          .map((file) => ({
-            name: file.name,
-            path: polykit.moodle.getPathForFile ? polykit.moodle.getPathForFile(file) : file.path || '',
-            size: file.size || 0,
-          }))
-          .filter((f) => f.path);
-        if (!dropped.length) {
-          toast('Use "Choose Files..." to attach local files');
-          return;
-        }
-        stageIncomingFiles(dropped);
-      });
+    area?.addEventListener('input', () => {
+      state.onlineTextByAssign.set(a.id, area.value);
+      showState();
+    });
 
-      $('btn-assign-pick-files')?.addEventListener('click', async () => {
-        const res = await polykit.moodle.pickFiles();
-        if (res?.success && !res.canceled && res.files?.length) {
-          stageIncomingFiles(res.files);
-        }
-      });
+    saveBtn?.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      submitBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+      const res = await polykit.moodle.saveDraft({ ...changesOf(a) }).catch((err) => ({ success: false, message: err?.message }));
+      if (!res?.success) {
+        saveBtn.textContent = 'Save Draft to Moodle';
+        showState();
+        toast(res?.message || 'Moodle did not save the draft.');
+        return;
+      }
+      afterSave(a, res.status);
+      toast('Draft saved to Moodle. It is not submitted yet.');
+      renderAssignMasterList();
+      if (state.selectedAssignId === a.id) selectAssignment(a.id);
+    });
 
-      $('assign-detail-pane').querySelectorAll('[data-remove-staged]').forEach((btn) => {
-        btn.onclick = () => {
-          const cur = state.stagedFilesByAssign.get(a.id) || [];
-          cur.splice(Number(btn.dataset.removeStaged), 1);
-          state.stagedFilesByAssign.set(a.id, cur);
-          selectAssignment(a.id);
-        };
-      });
+    submitBtn.addEventListener('click', () => openSubmitConfirmSheet(a));
+  }
 
-      $('assign-online-text')?.addEventListener('input', (e) => {
-        state.onlineTextByAssign.set(a.id, e.target.value);
-      });
-
-      $('btn-assign-save-draft')?.addEventListener('click', async () => {
-        const staged = state.stagedFilesByAssign.get(a.id) || [];
-        const text = state.onlineTextByAssign.get(a.id) || '';
-        if (!staged.length && !text.trim()) {
-          toast('Attach at least one file or write an online text response first');
-          return;
-        }
-        const btn = $('btn-assign-save-draft');
-        btn.disabled = true;
-        btn.textContent = 'Saving Draft...';
-        const res = await polykit.moodle.saveDraft({
-          assignId: a.id,
-          onlineText: text.trim() || null,
-          filePaths: staged.map((f) => f.path),
-        });
-        btn.disabled = false;
-        btn.textContent = 'Save Draft to Moodle';
-        if (!res?.success) {
-          toast(res?.message || 'Failed to save draft');
-          return;
-        }
-        state.stagedFilesByAssign.delete(a.id);
-        if (res.status) a.submission_status = res.status;
-        toast('Draft saved to Moodle');
-        renderAssignMasterList();
-        selectAssignment(a.id);
-        loadMoodleDashboard(true).then(renderDashboard);
-      });
-
-      $('btn-assign-submit-grading')?.addEventListener('click', () => {
-        openSubmitConfirmSheet(a);
-      });
-    }
+  /** A pin was set here or in Today: the list and the button follow, and an answer being typed stays. */
+  function pinsChanged() {
+    renderAssignMasterList();
+    const btn = $('btn-pin-assign');
+    if (!btn) return;
+    const pinned = isPinned(state.selectedAssignId);
+    btn.classList.toggle('pinned', pinned);
+    btn.textContent = pinned ? '★ Pinned' : '☆ Pin';
   }
 
   return {
+    pinsChanged,
     copyAssignmentAiPrompt,
     loadAssignments,
+    showAssignments,
     renderAssignMasterList,
     closeSubmitConfirmSheet,
+    openNext,
     selectAssignment,
   };
   });

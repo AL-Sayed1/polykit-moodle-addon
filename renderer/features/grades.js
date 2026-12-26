@@ -15,12 +15,15 @@
   // app.js functions (late-bound, hoisted)
   function courseColor() { return appApi.courseColor.apply(this, arguments); }
   function esc() { return appApi.esc.apply(this, arguments); }
-  function safeText() { return appApi.safeText.apply(this, arguments); }
   function toast() { return appApi.toast.apply(this, arguments); }
 
   function gradeKeyFor(g) {
     return String(g.course_id ?? g.course_shortname ?? g.course_name ?? '');
   }
+
+  /** Moodle writes "-" for a grade that is not there yet. */
+  const shown = (v) => { const t = String(v ?? '').trim(); return t === '-' ? '' : t; };
+  const totalOf = (g) => shown(g.course_total?.percentage) || shown(g.course_total?.grade_formatted) || '—';
 
   function formatWeightChip(it) {
     const wf = String(it.weight_formatted || '').trim();
@@ -34,7 +37,6 @@
   function renderCourseGradeCard(g, { showCourseHeader = true } = {}) {
     const courseKey = gradeKeyFor(g);
     const items = Array.isArray(g.items) ? g.items : [];
-    const totalLabel = safeText(g.course_total?.percentage || g.course_total?.grade_formatted, '—');
 
     return `
       <div class="card" data-grade-card="${esc(courseKey)}">
@@ -48,7 +50,7 @@
             }
           </div>
           <div class="grade-card-actions">
-            <span class="pill pill-submitted mono">${showCourseHeader ? '' : 'Total: '}${esc(totalLabel)}</span>
+            <span class="pill pill-neutral mono">${showCourseHeader ? '' : 'Total: '}${esc(totalOf(g))}</span>
           </div>
         </div>
         <table class="mac-table">
@@ -68,7 +70,7 @@
                       ${metaParts.length ? `<div class="grade-item-meta mono">${metaParts.map((m) => `<span>${esc(m)}</span>`).join('<span>·</span>')}</div>` : ''}
                       ${it.feedback ? `<div class="grade-item-feedback">${esc(it.feedback)}</div>` : ''}
                     </td>
-                    <td class="mono" style="text-align:right; white-space:nowrap;">${esc(it.grade_formatted)} ${it.percentage ? `<span style="color:var(--text-tertiary);">(${esc(it.percentage)})</span>` : ''}</td>
+                    <td class="mono" style="text-align:right; white-space:nowrap;">${esc(shown(it.grade_formatted) || '—')} ${shown(it.percentage) ? `<span style="color:var(--text-tertiary);">(${esc(it.percentage)})</span>` : ''}</td>
                   </tr>
                 `;
               })
@@ -110,12 +112,11 @@
         `,
         ...filteredCourses.map((g) => {
           const k = gradeKeyFor(g);
-          const totalStr = safeText(g.course_total?.percentage || g.course_total?.grade_formatted, '—');
           return `
             <div class="master-item ${state.selectedGradesCourseId === k ? 'selected' : ''}" data-grade-course="${esc(k)}">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
                 <span class="mono" style="font-size:11px; color:${courseColor(g.course_shortname)}; font-weight:700;">${esc(g.course_shortname || 'Course')}</span>
-                <span class="pill pill-submitted mono">${esc(totalStr)}</span>
+                <span class="pill pill-neutral mono">${esc(totalOf(g))}</span>
               </div>
               <div style="font-size:12.5px; font-weight:600; margin-top:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(g.course_name || g.course_shortname || 'Course')}</div>
             </div>
@@ -136,7 +137,7 @@
       : list.filter((g) => gradeKeyFor(g) === state.selectedGradesCourseId);
 
     if (!shownGrades.length) {
-      container.innerHTML = `<div class="card">No grades posted yet.</div>`;
+      container.innerHTML = '<div class="moodle-list-note">No grades posted yet.</div>';
       return;
     }
     container.innerHTML = shownGrades.map((g) => renderCourseGradeCard(g, { showCourseHeader: true })).join('');
@@ -145,38 +146,42 @@
 
   $('grades-course-search')?.addEventListener('input', () => renderGradesView());
 
-  $('btn-refresh-grades')?.addEventListener('click', async () => {
-    toast('Refreshing grades...');
-    await loadGrades(true);
-    toast('Grades refreshed');
+  $('btn-refresh-grades')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const problem = await loadGrades(true);
+    btn.disabled = false;
+    toast(problem || 'Grades refreshed');
   });
 
 
+  /** Draws what is known, then asks Moodle when asked to or when nothing is known. Returns what went wrong, or ''. */
   async function loadGrades(force = false) {
-    const isStale = state.stale.delete('grades');
-    if (Array.isArray(state.grades) && (isStale || !force)) renderGradesView();
-    else $('grades-container').innerHTML = `<div style="color:var(--text-tertiary);">Loading grades...</div>`;
-    if (!force && !isStale && Array.isArray(state.grades)) return;
-    const res = await polykit.moodle.grades(force);
-    if (!res?.success && isStale) return;
+    if (state.grades.length) renderGradesView();
+    else $('grades-container').innerHTML = '<div class="moodle-list-note">Loading grades…</div>';
+    if (state.grades.length && !force) return '';
+    const res = await polykit.moodle.grades(force).catch((err) => ({ success: false, message: err?.message }));
+    if (!res?.success) {
+      const problem = res?.message || 'Could not load your grades.';
+      if (!state.grades.length) $('grades-container').innerHTML = `<div class="moodle-list-note">${esc(problem)}</div>`;
+      return problem;
+    }
     state.grades = res.grades || [];
     renderGradesView();
+    return res.stale ? res.message : '';
   }
 
   async function renderCourseGradesTab(course, tab, body, courseId, forceRefresh) {
-    if (!state.grades || forceRefresh) await loadGrades(forceRefresh);
-    const courseGrades = (state.grades || []).find((g) => Number(g.course_id) === courseId);
-    if (!courseGrades) {
-      body.innerHTML = `<div class="card">No grades posted yet for ${esc(course.shortname)}.</div>`;
-      return;
-    }
-    body.innerHTML = renderCourseGradeCard(courseGrades, { showCourseHeader: false });
+    body.innerHTML = '<div class="moodle-list-note">Loading grades…</div>';
+    const problem = !state.grades.length || forceRefresh ? await loadGrades(forceRefresh) : '';
+    const courseGrades = state.grades.find((g) => Number(g.course_id) === courseId);
+    if (courseGrades) body.innerHTML = renderCourseGradeCard(courseGrades, { showCourseHeader: false });
+    else body.innerHTML = `<div class="moodle-list-note">${esc(problem || `No grades posted yet for ${course.shortname}.`)}</div>`;
   }
-
-
 
   return {
     loadGrades,
+    renderGradesView,
     renderCourseGradesTab,
   };
   });

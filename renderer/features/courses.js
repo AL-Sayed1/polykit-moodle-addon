@@ -21,13 +21,15 @@
   function instructorInitials() { return appApi.instructorInitials.apply(this, arguments); }
   function resolveCourseInstructors() { return appApi.resolveCourseInstructors.apply(this, arguments); }
   function loadCourseTeachers() { return appApi.loadCourseTeachers.apply(this, arguments); }
-  function wireDynamicTriggers() { return appApi.wireDynamicTriggers.apply(this, arguments); }
+  function copyText() { return appApi.copyText.apply(this, arguments); }
   function switchMoodleTab() { return appApi.switchMoodleTab.apply(this, arguments); }
   function formatPlainTextAsHtml() { return appApi.formatPlainTextAsHtml.apply(this, arguments); }
   function sanitizeMoodleHtml() { return appApi.sanitizeMoodleHtml.apply(this, arguments); }
   function bindMoodleLinks() { return appApi.bindMoodleLinks.apply(this, arguments); }
   function hydrateMoodleImages() { return appApi.hydrateMoodleImages.apply(this, arguments); }
   function openDocPreview() { return appApi.openDocPreview.apply(this, arguments); }
+  // Documents open in PolyKit's reader; other files still get the quick preview.
+  const openLabel = (f) => (appApi.documents?.canOpen({ name: f.filename, mimetype: f.mimetype }) ? 'Read' : 'Preview');
   function renderCourseParticipantsTab() { return appApi.renderCourseParticipantsTab.apply(this, arguments); }
   function loadAssignments() { return appApi.loadAssignments.apply(this, arguments); }
   function selectAssignment() { return appApi.selectAssignment.apply(this, arguments); }
@@ -45,9 +47,7 @@
   // =========================================================================
 
   function syncFavSetFromCourses(coursesList) {
-    (coursesList || []).forEach((c) => {
-      if (c.isfavourite) state.favouriteCourseIds.add(Number(c.id));
-    });
+    state.favouriteCourseIds = new Set((coursesList || []).filter((c) => c.isfavourite).map((c) => Number(c.id)));
   }
 
 
@@ -75,7 +75,7 @@
   async function toggleStarCourse(courseId) {
     const cid = Number(courseId);
     const nextFav = !state.favouriteCourseIds.has(cid);
-    const r = await polykit.moodle.toggleCourseFavourite(cid, nextFav);
+    const r = await polykit.moodle.toggleCourseFavourite({ courseId: cid, favourite: nextFav });
     if (r?.success) {
       if (nextFav) state.favouriteCourseIds.add(cid);
       else state.favouriteCourseIds.delete(cid);
@@ -97,27 +97,22 @@
 
 
   async function renderCoursesList(force = false) {
-    if (!force && state.stale.delete('courses')) {
-      // draw the saved list now, redraw when the fresh one arrives
-      polykit.moodle.courses(false).then((res) => {
-        if (!res?.success) return;
-        state.allCourses = res.courses || [];
-        renderCoursesList(false);
-      }).catch(() => {});
-      const active = state.allCourses.filter((c) => c.is_active);
-      state.courses = active.length ? active : state.allCourses;
-    }
-    if (force || !state.allCourses.length) {
-      const res = await polykit.moodle.courses(force);
-      const listAll = res.courses || [];
-      state.allCourses = listAll;
-      syncFavSetFromCourses(listAll);
-      const activeOnly = listAll.filter((c) => c.is_active);
-      state.courses = activeOnly.length ? activeOnly : listAll;
-    } else {
-      syncFavSetFromCourses(state.allCourses);
-    }
     const list = $('courses-master-list');
+    if (force || !state.allCourses.length) {
+      if (!state.allCourses.length) list.innerHTML = '<div class="moodle-list-note">Loading courses…</div>';
+      const res = await polykit.moodle.courses(force).catch((err) => ({ success: false, message: err?.message }));
+      if (res?.success) {
+        state.allCourses = res.courses || [];
+        if (force && res.stale) toast(res.message);
+      } else if (state.allCourses.length) toast(res?.message || 'Could not refresh your courses.');
+      else {
+        list.innerHTML = `<div class="moodle-list-note">${esc(res?.message || 'Could not load your courses.')}</div>`;
+        return;
+      }
+    }
+    syncFavSetFromCourses(state.allCourses);
+    const active = state.allCourses.filter((c) => c.is_active);
+    state.courses = active.length ? active : state.allCourses;
     const pool = getCoursePool();
     list.innerHTML = pool.length
       ? pool
@@ -139,7 +134,7 @@
             }
           )
           .join('')
-      : `<div style="padding:20px; text-align:center; color:var(--text-tertiary);">No matching Moodle courses found.</div>`;
+      : `<div class="moodle-list-note">${state.allCourses.length ? 'No courses match.' : 'You are not enrolled in any course on this Moodle.'}</div>`;
 
     list.querySelectorAll('[data-sidebar-star]').forEach((btn) => {
       btn.addEventListener('click', async (ev) => {
@@ -159,7 +154,6 @@
   $('courses-term-filter')?.addEventListener('change', () => renderCoursesList(false));
 
   $('btn-refresh-courses-list')?.addEventListener('click', async () => {
-    toast('Refreshing courses...');
     await renderCoursesList(true);
     if (state.selectedCourseId) {
       await loadCourseMaterials(state.selectedCourseId, null, true);
@@ -181,11 +175,11 @@
     const pane = $('course-materials-detail');
     const isFav = state.favouriteCourseIds.has(Number(courseId));
     const color = courseColor(course.shortname);
-    if (polykit?.vault?.status && !Object.keys(state.vaultStatus.courses || {}).length) {
+    if (!state.vaultStatus) {
       const vs = await polykit.vault.status().catch(() => null);
       if (vs?.success) state.vaultStatus = vs;
+      if (state.selectedCourseId !== Number(courseId)) return; // another course was opened meanwhile
     }
-    const vaultEntry = state.vaultStatus?.courses?.[String(courseId)] || null;
     const instructors = resolveCourseInstructors(course);
     state.activeCourseContext = { courseId: Number(courseId), course, activeWsTab };
 
@@ -225,7 +219,7 @@
           ${course.summary ? `<div style="font-size:12px; color:var(--text-secondary); margin-top:4px; line-height:1.45;">${esc(course.summary.slice(0, 260))}${course.summary.length > 260 ? '…' : ''}</div>` : ''}
         </div>
         <div class="wrap-flex" style="gap:6px; align-items:center;">
-          ${window.PolyKitCourseOffline.html(vaultEntry, formatBytes(vaultEntry?.totalBytes || 0), String(courseId))}
+          <span id="course-ws-offline-slot"></span>
           <button type="button" class="btn btn-sm" id="btn-ws-notebook" title="Open or create this course's PolyNotebook">Course Notebook</button>
           <button type="button" class="btn btn-sm" id="btn-ws-fav">${isFav ? '★ Starred' : '☆ Star'}</button>
           <button type="button" class="btn btn-sm" id="btn-ws-refresh">Refresh</button>
@@ -242,7 +236,16 @@
       <div id="course-ws-body"><div style="color:var(--text-tertiary); padding-top:24px;">Loading course workspace...</div></div>
     `;
 
-    wireDynamicTriggers();
+    const wireInstructors = () => {
+      const host = $('course-ws-instructor-host');
+      host?.querySelectorAll('[data-copy-inst-email]').forEach((btn) => {
+        btn.onclick = () => copyText(btn.dataset.copyInstEmail, 'Email address copied');
+      });
+      host?.querySelectorAll('[data-mail-inst-email]').forEach((btn) => {
+        btn.onclick = () => polykit.window.openExternal(`mailto:${btn.dataset.mailInstEmail}?subject=${encodeURIComponent(btn.dataset.mailCourse)}`);
+      });
+    };
+    wireInstructors();
 
     // Teachers come from Moodle (the course's participants with a teaching role), fetched once per course.
     if (!instructors.length && state.moodleAuth) {
@@ -251,7 +254,7 @@
         const host = $('course-ws-instructor-host');
         if (host) {
           host.innerHTML = renderInstructorStripHtml(resolveCourseInstructors(course));
-          wireDynamicTriggers();
+          wireInstructors();
         }
       }).catch(() => {});
     }
@@ -260,9 +263,30 @@
     $('btn-ws-refresh')?.addEventListener('click', () => loadCourseMaterials(courseId, null, true));
     $('btn-ws-fav')?.addEventListener('click', () => toggleStarCourse(courseId));
     $('btn-ws-notebook')?.addEventListener('click', () => appCtx.features.moodleContent?.openCourseNotebook?.(course));
+    drawOfflineButton(course);
+
+    pane.querySelectorAll('[data-ws-tab]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tab = btn.dataset.wsTab;
+        state.courseWorkspaceTabById.set(Number(courseId), tab);
+        pane.querySelectorAll('[data-ws-tab]').forEach((b) => b.classList.toggle('btn-primary', b.dataset.wsTab === tab));
+        await renderCourseWorkspaceSubtab(course, tab, null, false);
+      });
+    });
+
+    await renderCourseWorkspaceSubtab(course, activeWsTab, highlightModuleName, forceRefresh);
+  }
+
+  /** Only the button: files arriving in the background must not redraw a page someone is reading or writing on. */
+  function drawOfflineButton(course = state.activeCourseContext?.course) {
+    const slot = $('course-ws-offline-slot');
+    if (!slot || !course) return;
+    const courseId = Number(course.id);
+    const vaultEntry = state.vaultStatus?.courses?.[String(courseId)] || null;
+    slot.innerHTML = window.PolyKitCourseOffline.html(vaultEntry, formatBytes(vaultEntry?.totalBytes || 0), String(courseId));
     window.PolyKitCourseOffline.wire($('btn-ws-offline'), {
       entry: vaultEntry,
-      searchFiles: () => appApi.openSpotlight?.(`in:${course.shortname || ''} files: `),
+      searchFiles: appApi.openSpotlight ? () => appApi.openSpotlight(`in:${course.shortname || ''} files: `) : null,
       sync: async () => {
         const res = await polykit.vault.syncCourse(courseId, course.shortname || '', true, course.fullname || '', 'moodle');
         if (!res?.success) {
@@ -274,11 +298,10 @@
         if (res.added) changes.push(`${res.added} new`);
         if (res.updated) changes.push(`${res.updated} updated`);
         if (res.removed) changes.push(`${res.removed} removed`);
-        const msg = changes.length
-          ? `Offline vault synced (${changes.join(', ')}) — ${res.indexedFiles || 0} total files`
-          : `Offline vault up to date (${res.indexedFiles || 0} files indexed)`;
-        toast(msg);
-        loadCourseMaterials(courseId, null, false);
+        toast(changes.length
+          ? `Offline files updated: ${changes.join(', ')}.`
+          : `Offline files are up to date (${res.indexedFiles || 0}).`);
+        drawOfflineButton(course);
         return true;
       },
       openFolder: async () => {
@@ -297,30 +320,24 @@
         });
         if (!sure) return;
         const res = await polykit.vault.removeCourse(courseId);
-        if (res?.success) {
-          state.vaultStatus = res;
-          toast(`Removed offline vault files for ${course.shortname || 'course'}`);
-          loadCourseMaterials(courseId, null, false);
+        if (!res?.success) {
+          toast(res?.message || 'Could not remove the files.');
+          return;
         }
+        state.vaultStatus = res;
+        toast(`Removed offline files for ${course.shortname || 'the course'}.`);
+        drawOfflineButton(course);
       },
     });
-
-    pane.querySelectorAll('[data-ws-tab]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const tab = btn.dataset.wsTab;
-        state.courseWorkspaceTabById.set(Number(courseId), tab);
-        pane.querySelectorAll('[data-ws-tab]').forEach((b) => b.classList.toggle('btn-primary', b.dataset.wsTab === tab));
-        await renderCourseWorkspaceSubtab(course, tab, null, false);
-      });
-    });
-
-    await renderCourseWorkspaceSubtab(course, activeWsTab, highlightModuleName, forceRefresh);
   }
 
 
   async function renderCourseWorkspaceSubtab(course, tab, highlightModuleName = null, forceRefresh = false) {
-    const body = $('course-ws-body');
-    if (!body) return;
+    const shown = $('course-ws-body');
+    if (!shown) return;
+    // A new element each time: a tab that answers late then writes into one that is no longer on the page.
+    const body = shown.cloneNode(false);
+    shown.replaceWith(body);
     const courseId = Number(course.id);
 
     if (tab === 'content') {
@@ -331,14 +348,10 @@
         polykit.moodle.courseCompletion ? polykit.moodle.courseCompletion(courseId, forceRefresh) : Promise.resolve({ success: true, byCmid: {} }),
       ]);
       if (!contentsRes?.success) {
-        body.innerHTML = `<div style="color:var(--red);">${esc(contentsRes?.message || 'Could not load course content.')}</div>`;
+        body.innerHTML = `<div class="moodle-list-note">${esc(contentsRes?.message || 'Could not load course content.')}</div>`;
         return;
       }
-      if (forceRefresh && state.courseSectionHtmlCache) {
-        for (const k of state.courseSectionHtmlCache.keys()) {
-          if (k.startsWith(`${courseId}:`)) state.courseSectionHtmlCache.delete(k);
-        }
-      }
+      if (!body.isConnected) return;
       const sections = (contentsRes.sections || []).filter((s) => s.modules?.length || s.summary || s.summary_html);
       if (!sections.length) {
         body.innerHTML = `<div style="color:var(--text-tertiary); padding-top:24px;">No materials posted in this course yet.</div>`;
@@ -348,12 +361,7 @@
       const byCmid = compRes?.byCmid || {};
       const targetLower = highlightModuleName ? String(highlightModuleName).trim().toLowerCase() : '';
 
-      const renderSectionInnerHtml = (sec, idx) => {
-        const cacheKey = `${courseId}:${sec.id ?? idx}`;
-        if (!targetLower && state.courseSectionHtmlCache?.has(cacheKey)) {
-          return state.courseSectionHtmlCache.get(cacheKey);
-        }
-
+      const renderSectionInnerHtml = (sec) => {
         const richSecSummary = sec.summary_html ? sanitizeMoodleHtml(sec.summary_html) : '';
         const secSummaryBlock = richSecSummary
           ? `<div class="course-sec-summary-rich course-mod-rich">${richSecSummary}</div>`
@@ -467,7 +475,7 @@
                   .slice(0, 4)
                   .map((f) =>
                     f.type === 'file'
-                      ? `<button type="button" class="btn btn-sm" data-prev-url="${esc(f.fileurl)}" data-prev-name="${esc(f.filename)}" data-prev-mime="${esc(f.mimetype || '')}">Preview</button><button type="button" class="btn btn-sm" data-dl-url="${esc(f.fileurl)}" data-dl-name="${esc(f.filename)}">↓ ${esc(f.filename)}</button>`
+                      ? `<button type="button" class="btn btn-sm" data-prev-url="${esc(f.fileurl)}" data-prev-name="${esc(f.filename)}" data-prev-mime="${esc(f.mimetype || '')}">${openLabel(f)}</button><button type="button" class="btn btn-sm" data-dl-url="${esc(f.fileurl)}" data-dl-name="${esc(f.filename)}">↓ ${esc(f.filename)}</button>`
                       : `<button type="button" class="btn btn-sm" data-ext-url="${esc(f.fileurl)}">Open Link ↗</button>`
                   )
                   .join('');
@@ -485,7 +493,7 @@
                           <div class="folder-file-row">
                             <span style="min-width:0; overflow:hidden; text-overflow:ellipsis;">${esc(f.filepath && f.filepath !== '/' ? `${f.filepath}${f.filename}` : f.filename)} <span class="mono" style="color:var(--text-tertiary);">(${formatBytes(f.filesize)})</span></span>
                             <div class="wrap-flex" style="gap:5px;">
-                              ${f.type === 'file' ? `<button type="button" class="btn btn-xs" data-prev-url="${esc(f.fileurl)}" data-prev-name="${esc(f.filename)}" data-prev-mime="${esc(f.mimetype || '')}">Preview</button><button type="button" class="btn btn-xs" data-dl-url="${esc(f.fileurl)}" data-dl-name="${esc(f.filename)}">Download</button>` : `<button type="button" class="btn btn-xs" data-ext-url="${esc(f.fileurl)}">Open ↗</button>`}
+                              ${f.type === 'file' ? `<button type="button" class="btn btn-xs" data-prev-url="${esc(f.fileurl)}" data-prev-name="${esc(f.filename)}" data-prev-mime="${esc(f.mimetype || '')}">${openLabel(f)}</button><button type="button" class="btn btn-xs" data-dl-url="${esc(f.fileurl)}" data-dl-name="${esc(f.filename)}">Download</button>` : `<button type="button" class="btn btn-xs" data-ext-url="${esc(f.fileurl)}">Open ↗</button>`}
                             </div>
                           </div>
                         `
@@ -522,11 +530,7 @@
             })
             .join('');
 
-        const sectionHtml = `${secSummaryBlock}${modsHtml}`;
-        if (!targetLower && state.courseSectionHtmlCache) {
-          state.courseSectionHtmlCache.set(cacheKey, sectionHtml);
-        }
-        return sectionHtml;
+        return `${secSummaryBlock}${modsHtml}`;
       };
 
       // Render section headers immediately and hydrate section body DOM lazily on expand
@@ -540,19 +544,13 @@
             <details class="course-sec-card" data-sec-idx="${idx}" ${isOpenDefault ? 'open' : ''}>
               <summary class="course-sec-summary">
                 <span>${esc(sec.name)}</span>
-                <span class="pill pill-neutral mono">${(sec.modules || []).length} items</span>
+                <span class="pill pill-neutral mono">${(sec.modules || []).length} item${sec.modules?.length === 1 ? '' : 's'}</span>
               </summary>
               <div class="course-sec-body" data-lazy-sec="${idx}"></div>
             </details>
           `;
         })
         .join('');
-
-
-
-
-
-
 
       const loadQuestionnairePanel = (cmid, forceQ = false) => renderQuestionnairePanel(cmid, forceQ, sections);
 
@@ -570,6 +568,7 @@
           btn.onclick = async () => {
             const r = await polykit.moodle.downloadFile(btn.dataset.dlUrl, btn.dataset.dlName);
             if (r?.success) toast(`Saved ${btn.dataset.dlName}`);
+            else if (!r?.canceled) toast(r?.message || 'Download failed');
           };
         });
         rootEl.querySelectorAll('[data-prev-url]').forEach((btn) => {
@@ -644,12 +643,16 @@
         });
         rootEl.querySelectorAll('[data-open-assign-name]').forEach((btn) => {
           btn.onclick = async () => {
-            switchMoodleTab('assignments');
-            if (!state.assignments.length) await loadAssignments(false);
             const needle = btn.dataset.openAssignName.toLowerCase();
-            const match = (state.assignments || []).find(
+            const find = () => (state.assignments || []).find(
               (a) => Number(a.course_id) === courseId && String(a.name || '').toLowerCase() === needle
             ) || (state.assignments || []).find((a) => String(a.name || '').toLowerCase().includes(needle));
+            const known = find();
+            if (known) appCtx.features.moodleAssignments?.openNext?.(known.id);
+            switchMoodleTab('assignments');
+            if (known || state.assignments.length) return;
+            await loadAssignments(false);
+            const match = find();
             if (match) selectAssignment(match.id);
           };
         });
@@ -674,7 +677,7 @@
             const currentlyDone = btn.dataset.compDone === '1';
             const nextDone = !currentlyDone;
             btn.disabled = true;
-            const r = await polykit.moodle.setActivityCompletion(cmid, nextDone);
+            const r = await polykit.moodle.setActivityCompletion({ cmid, completed: nextDone });
             btn.disabled = false;
             if (r?.success) {
               btn.dataset.compDone = nextDone ? '1' : '0';
@@ -784,7 +787,11 @@
               courseId,
               modname: btn.dataset.mod || 'h5pactivity',
             });
-            const atts = res?.h5p?.attempts || [];
+            if (!res?.success) {
+              box.innerHTML = `<div class="moodle-quiet">${esc(res?.message || 'Could not load the attempts.')}</div>`;
+              return;
+            }
+            const atts = res.h5p?.attempts || [];
             box.innerHTML = atts.length
               ? atts
                   .map(
@@ -801,6 +808,7 @@
               bigbluebuttonbnId: Number(btn.dataset.bbbJoinId || 0),
             });
             if (res?.joinUrl) polykit.window.openExternal(res.joinUrl);
+            else toast(res?.message || 'Could not open the live class.');
           };
         });
         rootEl.querySelectorAll('[data-load-bbb-rec]').forEach((btn) => {
@@ -819,7 +827,11 @@
               polykit.moodle.bbbMeetingInfo({ bigbluebuttonbnId: bbbId }).catch(() => null),
               polykit.moodle.bbbRecordings({ bigbluebuttonbnId: bbbId }).catch(() => null),
             ]);
-            const recs = recRes?.recordings || [];
+            if (!recRes?.success) {
+              box.innerHTML = `<div class="moodle-quiet">${esc(recRes?.message || 'Could not load the recordings.')}</div>`;
+              return;
+            }
+            const recs = recRes.recordings || [];
             const info = infoRes?.info;
             box.innerHTML = `
               <div class="row-flex" style="justify-content:space-between; align-items:center;">
@@ -835,7 +847,9 @@
                   : `<div style="font-size:12px; color:var(--text-tertiary);">No recorded lectures published yet.</div>`
               }
             `;
-            wireDynamicTriggers();
+            box.querySelectorAll('[data-ext-url]').forEach((link) => {
+              link.onclick = () => polykit.window.openExternal(link.dataset.extUrl);
+            });
           };
         });
       };
@@ -848,7 +862,7 @@
         const sec = sections[idx];
         if (!sec) return;
         secBody.dataset.rendered = '1';
-        secBody.innerHTML = renderSectionInnerHtml(sec, idx);
+        secBody.innerHTML = renderSectionInnerHtml(sec);
         bindSectionHandlers(secBody);
       };
 
@@ -881,6 +895,7 @@
   return {
     renderCoursesList,
     loadCourseMaterials,
+    drawOfflineButton,
   };
   });
   if (typeof module !== 'undefined' && module.exports) {

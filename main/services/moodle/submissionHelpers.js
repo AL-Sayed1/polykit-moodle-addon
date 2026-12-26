@@ -34,6 +34,7 @@ function parseSubmissionStatus(raw, { htmlToCleanText, formatTimestamp }) {
 
   const submitted_files = [];
   let online_text = '';
+  let online_text_html = '';
   for (const plugin of submission.plugins || []) {
     if (plugin.type === 'file') {
       for (const f of collectPluginFiles(plugin, 'submission')) {
@@ -45,7 +46,9 @@ function parseSubmissionStatus(raw, { htmlToCleanText, formatTimestamp }) {
       }
     } else if (plugin.type === 'onlinetext') {
       for (const ef of plugin.editorfields || []) {
-        if (ef.text) online_text = clean(ef.text);
+        if (!ef.text) continue;
+        online_text_html = ef.text;
+        online_text = clean(ef.text.replace(/<\/p>\s*(?=<)/gi, '</p><br>')); // the blank line between paragraphs
       }
     }
   }
@@ -82,7 +85,75 @@ function parseSubmissionStatus(raw, { htmlToCleanText, formatTimestamp }) {
     feedback_files,
     submitted_files,
     online_text,
+    online_text_html,
   };
+}
+
+/**
+ * What an assignment accepts, from mod_assign_get_assignments:
+ * { drafts, statement, files, maxFiles, maxBytes, types: ['.pdf'], text, wordLimit, other }.
+ * `drafts: false` means saving hands the work in; `other` means a submission type PolyKit cannot fill in.
+ */
+function parseSubmissionRules(assign, { htmlToCleanText }) {
+  const configs = (Array.isArray(assign?.configs) ? assign.configs : []).filter((c) => c.subtype === 'assignsubmission');
+  const value = (plugin, name) => configs.find((c) => c.plugin === plugin && c.name === name)?.value;
+  const on = (plugin) => (configs.length ? Number(value(plugin, 'enabled')) === 1 : true);
+  const types = String(value('file', 'filetypeslist') || '').split(/[\s,;]+/).filter(Boolean);
+  return {
+    drafts: Number(assign?.submissiondrafts ?? 1) !== 0,
+    statement: Number(assign?.requiresubmissionstatement) ? htmlToCleanText(assign.submissionstatement || '') || 'This submission is my own work.' : '',
+    files: on('file'),
+    maxFiles: Number(value('file', 'maxfilesubmissions')) || 0,
+    maxBytes: Number(value('file', 'maxsubmissionsizebytes')) || 0,
+    types,
+    text: on('onlinetext'),
+    wordLimit: Number(value('onlinetext', 'wordlimitenabled')) === 1 ? Number(value('onlinetext', 'wordlimit')) || 0 : 0,
+    other: configs.some((c) => c.name === 'enabled' && Number(c.value) === 1 && !['file', 'onlinetext', 'comments'].includes(c.plugin)),
+  };
+}
+
+/** Why Moodle would drop or reject these files, or ''. Moodle itself says nothing when it drops one. */
+function checkFilesAgainstRules(files, keptCount, rules) {
+  if (!rules) return '';
+  if (!rules.files && files.length) return 'This assignment does not take files.';
+  if (rules.maxFiles && keptCount + files.length > rules.maxFiles) {
+    const s = rules.maxFiles === 1 ? 'one file' : `${rules.maxFiles} files`;
+    return `This assignment takes at most ${s}. Remove a file first.`;
+  }
+  const big = rules.maxBytes ? files.find((f) => f.size > rules.maxBytes) : null;
+  if (big) return `"${big.name}" is too large. The limit is ${Math.floor(rules.maxBytes / 1048576) || 1} MB per file.`;
+  // Moodle also has named groups ("document", "image"); only plain endings can be checked here.
+  if (rules.types.length && rules.types.every((t) => t.startsWith('.'))) {
+    const wrong = files.find((f) => !rules.types.some((t) => f.name.toLowerCase().endsWith(t.toLowerCase())));
+    if (wrong) return `"${wrong.name}" is not an accepted file type. This assignment takes ${rules.types.join(', ')}.`;
+  }
+  return '';
+}
+
+/** Moodle answers a refused save or submit with a warning and no error. Returns what it said, or ''. */
+function warningText(warnings) {
+  const w = (Array.isArray(warnings) ? warnings : [])[0];
+  if (!w) return '';
+  const reason = String(w.item || '').replace(/^User id: \d+, Assignment id: \d+\s*(Notices:)?\s*/, '').trim();
+  const message = String(w.message || 'Moodle did not accept this.').trim();
+  return reason ? `${message} ${reason}${/[.!?]$/.test(reason) ? '' : '.'}` : message;
+}
+
+/** Typed text as the HTML Moodle stores: line breaks stay, and < and & are characters, not markup. */
+function plainTextToHtml(text) {
+  return String(text ?? '').replace(/\r\n?/g, '\n').trim().split(/\n{2,}/).filter(Boolean)
+    .map((p) => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</p>`)
+    .join('');
+}
+
+/** `hours_left` and `is_overdue` as of now. A list read from the cache has them from when it was saved. */
+function withTimeLeft(list, closeKey, nowSec = Date.now() / 1000) {
+  for (const item of list) {
+    const at = Number(item.effective_duedate || item[closeKey] || 0);
+    item.hours_left = at ? Math.round(((at - nowSec) / 3600) * 10) / 10 : null;
+    item.is_overdue = Boolean(at && at < nowSec);
+  }
+  return list;
 }
 
 function applyExtensionDueDate(assign, status, nowSec = Date.now() / 1000) {
@@ -99,4 +170,12 @@ function applyExtensionDueDate(assign, status, nowSec = Date.now() / 1000) {
   return assign;
 }
 
-module.exports = { parseSubmissionStatus, applyExtensionDueDate };
+module.exports = {
+  parseSubmissionStatus,
+  applyExtensionDueDate,
+  parseSubmissionRules,
+  checkFilesAgainstRules,
+  warningText,
+  plainTextToHtml,
+  withTimeLeft,
+};

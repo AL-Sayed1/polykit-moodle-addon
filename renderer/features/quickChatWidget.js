@@ -123,7 +123,7 @@
       const text = input ? input.value.trim() : '';
       if (!text || !convId) return;
       if (button) button.disabled = true;
-      const res = await api.invoke('sendConversationMessage', convId, text)
+      const res = await api.invoke('sendConversationMessage', { conversationId: convId, text })
         .catch((err) => ({ success: false, message: err?.message || 'Could not send message.' }));
       if (button) button.disabled = false;
       if (!res?.success) {

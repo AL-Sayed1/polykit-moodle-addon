@@ -14,6 +14,7 @@
   // app.js functions (late-bound, hoisted)
   function loadInboxTab() { return appApi.loadInboxTab.apply(this, arguments); }
   function loadAssignments() { return appApi.loadAssignments.apply(this, arguments); }
+  function showAssignments() { return appApi.showAssignments.apply(this, arguments); }
   function renderCoursesList() { return appApi.renderCoursesList.apply(this, arguments); }
   function loadAnnouncements() { return appApi.loadAnnouncements.apply(this, arguments); }
   function renderQuizzesTab() { return appApi.renderQuizzesTab.apply(this, arguments); }
@@ -23,9 +24,6 @@
   // MOODLE HUB (PINNING + DIRECT IN-APP SUBMISSION + 6 TABS)
   // =========================================================================
 
-  const moodleSidebarGroups = new Map();
-
-
   const MOODLE_SIDEBAR_KEYS = {
     width: 'polykit_moodle_sidebar_w',
     collapsed: 'polykit_moodle_sidebar_collapsed',
@@ -33,158 +31,15 @@
     legacyCollapsed: 'polykit_moodle_courses_collapsed',
   };
 
-  /** Resizable, collapsible split-view sidebar. Other views pass their own `syncGroup` and `keys`. */
+  /** Resizable, collapsible split-view sidebar. The lists of the Moodle tabs share one width. */
   function wireMoodleSplitSidebar(opts = {}) {
-    if (typeof appApi.wireSplitSidebar === 'function') {
-      return appApi.wireSplitSidebar({
-        ...opts,
-        syncGroup: opts.syncGroup || 'moodle',
-        keys: opts.keys || MOODLE_SIDEBAR_KEYS,
-        defaultWidth: opts.defaultWidth || 320,
-      });
-    }
-    const { sidebar, resizer, collapseBtn, expandBtn, syncGroup = 'moodle', keys = MOODLE_SIDEBAR_KEYS, defaultWidth = 320 } = opts;
-    if (!sidebar) return;
-    if (!moodleSidebarGroups.has(syncGroup)) {
-      moodleSidebarGroups.set(syncGroup, new Set());
-    }
-    const registry = moodleSidebarGroups.get(syncGroup);
-    for (const entry of [...registry]) {
-      if (!entry.sidebar?.isConnected) registry.delete(entry);
-    }
-    const existing = [...registry].find((e) => e.sidebar === sidebar);
-    if (!existing) {
-      registry.add({ sidebar, expandBtn });
-    } else {
-      existing.expandBtn = expandBtn;
-    }
-
-    const { width: W_KEY, collapsed: C_KEY, legacyWidth: LEGACY_W_KEY, legacyCollapsed: LEGACY_C_KEY } = keys;
-
-    const readSavedWidth = () => {
-      try {
-        const w = Number(localStorage.getItem(W_KEY) || (LEGACY_W_KEY && localStorage.getItem(LEGACY_W_KEY)));
-        return Number.isFinite(w) && w >= 200 ? w : defaultWidth;
-      } catch {
-        return defaultWidth;
-      }
-    };
-    const readSavedCollapsed = () => {
-      try {
-        const cur = localStorage.getItem(C_KEY);
-        if (cur !== null) return cur === '1';
-        return Boolean(LEGACY_C_KEY) && localStorage.getItem(LEGACY_C_KEY) === '1';
-      } catch {
-        return false;
-      }
-    };
-
-    const applyWidth = (px, persist = false) => {
-      const clamped = Math.max(200, Math.min(520, Math.round(px)));
-      for (const entry of registry) {
-        entry.sidebar?.style.setProperty('--split-list-width', `${clamped}px`);
-      }
-      if (persist) {
-        try {
-          localStorage.setItem(W_KEY, String(clamped));
-          if (LEGACY_W_KEY) localStorage.setItem(LEGACY_W_KEY, String(clamped));
-        } catch {}
-      }
-    };
-
-    const applyCollapsed = (collapsed, persist = true) => {
-      for (const entry of registry) {
-        entry.sidebar?.classList.toggle('is-collapsed', Boolean(collapsed));
-        entry.expandBtn?.classList.toggle('hidden', !collapsed);
-      }
-      if (persist) {
-        try {
-          localStorage.setItem(C_KEY, collapsed ? '1' : '0');
-          if (LEGACY_C_KEY) localStorage.setItem(LEGACY_C_KEY, collapsed ? '1' : '0');
-        } catch {}
-      }
-    };
-
-    applyWidth(readSavedWidth(), false);
-    applyCollapsed(readSavedCollapsed(), false);
-
-    if (collapseBtn && collapseBtn.dataset.sbBound !== '1') {
-      collapseBtn.dataset.sbBound = '1';
-      collapseBtn.addEventListener('click', () => applyCollapsed(true, true));
-    }
-    if (expandBtn && expandBtn.dataset.sbBound !== '1') {
-      expandBtn.dataset.sbBound = '1';
-      expandBtn.addEventListener('click', () => applyCollapsed(false, true));
-    }
-
-    if (resizer && resizer.dataset.sbBound !== '1') {
-      resizer.dataset.sbBound = '1';
-      let dragging = false;
-      resizer.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        dragging = true;
-        sidebar.classList.add('is-resizing');
-        document.body.classList.add('resizing-sidebar');
-        try { resizer.setPointerCapture?.(e.pointerId); } catch {}
-      });
-      window.addEventListener('pointermove', (e) => {
-        if (!dragging) return;
-        const rect = sidebar.parentElement?.getBoundingClientRect();
-        if (!rect) return;
-        const w = e.clientX - rect.left;
-        if (w < 130) {
-          applyCollapsed(true, false);
-        } else {
-          applyCollapsed(false, false);
-          applyWidth(w, false);
-        }
-      });
-      window.addEventListener('pointerup', (e) => {
-        if (!dragging) return;
-        dragging = false;
-        sidebar.classList.remove('is-resizing');
-        document.body.classList.remove('resizing-sidebar');
-        const isCol = sidebar.classList.contains('is-collapsed');
-        applyCollapsed(isCol, true);
-        if (!isCol) {
-          const curW = parseInt(getComputedStyle(sidebar).width, 10) || defaultWidth;
-          applyWidth(curW, true);
-        }
-        try { resizer.releasePointerCapture?.(e.pointerId); } catch {}
-      });
-      resizer.addEventListener('dblclick', () => {
-        applyCollapsed(false, true);
-        applyWidth(defaultWidth, true);
-      });
-    }
-
-    return {
-      setCollapsed: (collapsed, persist = true) => applyCollapsed(collapsed, persist),
-      savedCollapsed: readSavedCollapsed,
-      isCollapsed: () => sidebar.classList.contains('is-collapsed'),
-    };
+    return appApi.wireSplitSidebar({
+      ...opts,
+      syncGroup: opts.syncGroup || 'moodle',
+      keys: opts.keys || MOODLE_SIDEBAR_KEYS,
+      defaultWidth: opts.defaultWidth || 320,
+    });
   }
-
-
-  function syncMoodleSidebarGroup(syncGroup = 'moodle') {
-    const registry = moodleSidebarGroups.get(syncGroup);
-    if (!registry) return;
-    let collapsed = false;
-    let savedW = 320;
-    try {
-      const c = localStorage.getItem('polykit_moodle_sidebar_collapsed') ?? localStorage.getItem('polykit_moodle_courses_collapsed');
-      collapsed = c === '1';
-      const w = Number(localStorage.getItem('polykit_moodle_sidebar_w') || localStorage.getItem('polykit_moodle_courses_w'));
-      if (Number.isFinite(w) && w >= 200) savedW = Math.max(200, Math.min(520, Math.round(w)));
-    } catch {}
-    for (const entry of registry) {
-      entry.sidebar?.style.setProperty('--split-list-width', `${savedW}px`);
-      entry.sidebar?.classList.toggle('is-collapsed', collapsed);
-      entry.expandBtn?.classList.toggle('hidden', !collapsed);
-    }
-  }
-
 
   function switchMoodleTab(tab) {
     if (!moodleTabIds().includes(tab)) tab = 'courses';
@@ -202,15 +57,31 @@
       const def = addonTabs.find((x) => x.id === t);
       if (def && show !== wasShown) runAddonTabHook(def, show ? def.onShow : def.onHide);
     });
-    syncMoodleSidebarGroup('moodle');
+    redrawTab();
+  }
 
+  /** Draws the open tab from what is known, asking Moodle only when nothing is. */
+  function redrawTab() {
     if (!state.moodleAuth) return;
-    if (tab === 'assignments' && !state.assignments.length) loadAssignments(false);
+    const tab = state.moodleTab;
+    if (tab === 'assignments') {
+      if (state.assignments.length) showAssignments();
+      else loadAssignments(false);
+    }
     if (tab === 'courses') renderCoursesList();
     if (tab === 'quizzes') renderQuizzesTab();
     if (tab === 'grades') loadGrades(false);
     if (tab === 'announcements') loadAnnouncements();
     if (tab === 'inbox') loadInboxTab();
+  }
+
+  /** Nothing of the last account may stay on the page. */
+  const paneMarkup = new Map(['course-materials-detail', 'assign-detail-pane'].map((id) => [id, $(id)?.innerHTML || '']));
+  function clearPanes() {
+    for (const [id, html] of paneMarkup) if ($(id)) $(id).innerHTML = html;
+    for (const id of ['courses-master-list', 'assign-master-list', 'quizzes-container', 'quizzes-course-master-list', 'grades-container', 'grades-course-master-list', 'announcements-container', 'inbox-container']) {
+      if ($(id)) $(id).textContent = '';
+    }
   }
 
 
@@ -310,6 +181,8 @@
   return {
     wireMoodleSplitSidebar,
     switchMoodleTab,
+    redrawTab,
+    clearPanes,
     moodleTabIds,
     moodleViewHidden,
     moodleViewShown,

@@ -18,8 +18,6 @@
   function safeText() { return appApi.safeText.apply(this, arguments); }
   function toast() { return appApi.toast.apply(this, arguments); }
   function formatEpoch() { return appApi.formatEpoch.apply(this, arguments); }
-  function loadTasksState() { return appApi.loadTasksState.apply(this, arguments); }
-  function loadMoodleQuizzes() { return appApi.loadMoodleQuizzes.apply(this, arguments); }
   function openQuizBankPicker() { return appApi.openQuizBankPicker.apply(this, arguments); }
 
   // =========================================================================
@@ -27,14 +25,15 @@
   // =========================================================================
 
   function getQuizStatusInfo(q, nowSec) {
-    if (q.is_overdue || (q.timeclose && q.timeclose < nowSec)) {
+    if (q.timeclose && q.timeclose < nowSec) {
       return { key: 'closed', label: 'Closed', pillClass: 'pill-neutral' };
     }
     if (q.timeopen && q.timeopen > nowSec) {
       return { key: 'upcoming', label: `Opens ${formatEpoch(q.timeopen)}`, pillClass: 'pill-upcoming' };
     }
-    if (q.hours_left !== null && q.hours_left !== undefined && q.hours_left <= 48) {
-      return { key: 'open', label: `Due in ${Math.max(0.1, q.hours_left)}h`, pillClass: 'pill-urgent' };
+    const hours = q.timeclose ? (q.timeclose - nowSec) / 3600 : Infinity;
+    if (hours <= 48) {
+      return { key: 'open', label: hours < 1 ? 'Closes within the hour' : `Closes in ${Math.round(hours)} h`, pillClass: 'pill-urgent' };
     }
     return { key: 'open', label: 'Open Now', pillClass: 'pill-submitted' };
   }
@@ -118,11 +117,31 @@
   }
 
 
-  async function renderQuizzesTab() {
+  /** Gets the quizzes from Moodle. Returns what went wrong, or ''; a failure keeps the list that is shown. */
+  async function loadQuizzes(force) {
+    const res = await polykit.moodle.quizzes({ force }).catch((err) => ({ success: false, message: err?.message }));
+    if (!res?.success) return res?.message || 'Could not load quizzes.';
+    // The list has no attempts in it, so what the last sync found out about them is kept.
+    const known = new Map(state.quizzes.map((q) => [Number(q.id), q]));
+    state.quizzes = (res.quizzes || []).map((q) => ({ status: known.get(Number(q.id))?.status, ...q }));
+    return force && res.stale ? res.message : '';
+  }
+
+  /** `focusId` scrolls to one quiz. */
+  async function renderQuizzesTab(focusId = null) {
     const box = $('quizzes-container');
     if (!state.quizzes.length) {
-      box.innerHTML = `<div style="color:var(--text-tertiary);">Loading quizzes...</div>`;
-      await loadMoodleQuizzes(false);
+      box.innerHTML = '<div class="moodle-list-note">Loading quizzes…</div>';
+      const problem = await loadQuizzes(false);
+      if (problem && !state.quizzes.length) {
+        box.innerHTML = `<div class="moodle-list-note">${esc(problem)}</div>`;
+        return;
+      }
+    }
+    if (focusId) { // a filter must not hide the one that was asked for
+      $('quiz-search').value = '';
+      $('quiz-status-filter').value = 'all';
+      $('quiz-course-filter').value = '';
     }
 
     populateQuizCourseFilter();
@@ -132,7 +151,7 @@
     const openCount = allQuizzes.filter((q) => getQuizStatusInfo(q, nowSec).key === 'open').length;
     const upcomingCount = allQuizzes.filter((q) => getQuizStatusInfo(q, nowSec).key === 'upcoming').length;
 
-    if ($('quiz-stat-total')) $('quiz-stat-total').textContent = `${allQuizzes.length} Quizzes`;
+    if ($('quiz-stat-total')) $('quiz-stat-total').textContent = `${allQuizzes.length} Quiz${allQuizzes.length === 1 ? '' : 'zes'}`;
     if ($('quiz-stat-open')) $('quiz-stat-open').textContent = `${openCount} Open`;
     if ($('quiz-stat-upcoming')) $('quiz-stat-upcoming').textContent = `${upcomingCount} Upcoming`;
 
@@ -155,7 +174,7 @@
     });
 
     if (!filtered.length) {
-      box.innerHTML = `<div class="card">No quizzes match the current filters.</div>`;
+      box.innerHTML = `<div class="moodle-list-note">${allQuizzes.length ? 'No quizzes match.' : 'Your courses have no quizzes yet.'}</div>`;
       return;
     }
 
@@ -165,17 +184,18 @@
         const inTasks = isQuizInTasks(q);
         const color = courseColor(q.course_shortname);
         return `
-        <div class="quiz-card ${st.key === 'closed' ? 'quiz-card-closed' : ''}" style="border-left: 3px solid ${color};">
+        <div data-quiz-card="${q.id}" class="quiz-card ${st.key === 'closed' ? 'quiz-card-closed' : ''}" style="border-left: 3px solid ${color};">
           <div>
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
               <span class="mono" style="font-size:11px; font-weight:600; color:${color};">${esc(safeText(q.course_shortname, 'Course'))}</span>
               <div class="wrap-flex" style="gap:6px;">
+                ${q.status === 'submitted' ? '<span class="pill pill-submitted">✓ Attempted</span>' : ''}
                 <span class="pill ${st.pillClass}">${esc(st.label)}</span>
                 <span class="pill pill-neutral mono">${q.timelimit ? `${Math.round(q.timelimit / 60)} min` : 'Untimed'}</span>
               </div>
             </div>
             <div style="font-weight:700; font-size:15px; margin-bottom:6px; line-height:1.3;">${esc(q.name)}</div>
-            <div style="font-size:12px; color:var(--text-secondary); line-height:1.45; max-height:54px; overflow:hidden;">${esc(safeText(q.intro_text, 'No quiz description provided.'))}</div>
+            <div style="font-size:12px; color:var(--text-secondary); line-height:1.45; max-height:54px; overflow:hidden;">${esc(q.intro_text || '')}</div>
           </div>
 
           <div class="quiz-meta-grid">
@@ -279,7 +299,8 @@
     box.querySelectorAll('[data-quiz-task]').forEach((btn) => {
       btn.onclick = async () => {
         const q = allQuizzes.find((item) => Number(item.id) === Number(btn.dataset.quizTask));
-        if (!q || !polykit?.tasks?.create) return;
+        if (!q) return;
+        btn.disabled = true; // a second click would add it twice
         const closeDate = q.timeclose ? new Date(Number(q.timeclose) * 1000) : null;
         const pad2 = (n) => String(n).padStart(2, '0');
         const dueDate = closeDate && !Number.isNaN(closeDate.getTime())
@@ -288,7 +309,7 @@
         const dueTime = closeDate && !Number.isNaN(closeDate.getTime())
           ? `${pad2(closeDate.getHours())}:${pad2(closeDate.getMinutes())}`
           : '';
-        const priority = q.hours_left !== null && q.hours_left <= 48 ? 'high' : 'normal';
+        const priority = closeDate && closeDate - Date.now() <= 48 * 3600000 ? 'high' : 'normal';
         const res = await polykit.tasks.create({
           title: `${q.course_shortname ? `${q.course_shortname}: ` : ''}${q.name}`,
           notes: `Moodle Quiz${q.timelimit ? ` (${Math.round(q.timelimit / 60)} min)` : ''}${q.url ? `\n${q.url}` : ''}`,
@@ -300,10 +321,11 @@
           quizId: q.id,
         });
         if (res?.success) {
-          await loadTasksState();
+          state.todos = res.todos || state.todos;
           renderQuizzesTab();
           toast('Quiz added to Tasks');
         } else {
+          btn.disabled = false;
           toast(res?.message || 'Could not add quiz to Tasks');
         }
       };
@@ -327,7 +349,7 @@
           if (r.mode === 'web') toast('Opened in Outlook Web');
           else if (r.mode === 'google') toast('Opened in Google Calendar');
           else toast('Quiz sent to calendar');
-        } else {
+        } else if (!r?.canceled) {
           toast(r?.message || 'Could not export quiz to calendar');
         }
       };
@@ -336,6 +358,7 @@
     box.querySelectorAll('[data-ext-quiz]').forEach((btn) => {
       btn.onclick = () => polykit.window.openExternal(btn.dataset.extQuiz);
     });
+    if (focusId) box.querySelector(`[data-quiz-card="${Number(focusId)}"]`)?.scrollIntoView({ block: 'start' });
   }
 
 
@@ -346,11 +369,13 @@
     el.addEventListener(evt, () => renderQuizzesTab());
   });
 
-  $('btn-refresh-quizzes')?.addEventListener('click', async () => {
-    toast('Refreshing quizzes...');
-    await loadMoodleQuizzes(true);
-    await renderQuizzesTab();
-    toast('Quizzes refreshed');
+  $('btn-refresh-quizzes')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const problem = await loadQuizzes(true);
+    btn.disabled = false;
+    if (!problem || state.quizzes.length) await renderQuizzesTab();
+    toast(problem || 'Quizzes refreshed');
   });
 
   return {

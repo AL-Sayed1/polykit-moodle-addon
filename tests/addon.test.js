@@ -3,15 +3,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const mainMod = require('../main/index');
 const mcpMod = require('../mcp/index');
 
-test('addon.json manifest is valid for PolyKit 4.0+', () => {
+test('addon.json manifest is valid for PolyKit 4.2+', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'addon.json'), 'utf8'));
   assert.equal(manifest.id, 'moodle');
-  assert.equal(manifest.polykit, '>=4.1.0');
+  assert.equal(manifest.polykit, '>=4.2.0');
   assert.equal(manifest.main, 'main/index.js');
   assert.equal(manifest.mcp, 'mcp/index.js');
   assert.ok(manifest.logo, 'manifest.logo must be set');
@@ -32,6 +33,7 @@ test('main module registers exclusively against generic LMS hooks', () => {
   const store = new Map();
   const api = {
     id: 'moodle',
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'pk-moodle-')),
     settings: { get: () => store.get('settings') || {}, set: (v) => store.set('settings', v) },
     secrets: { get: (k) => store.get(`s:${k}`) || '', set: (k, v) => store.set(`s:${k}`, v), clear: () => store.delete('s:token') },
     data: { readJson: (_f, fb) => fb, writeJson() {}, deleteFile() {} },
@@ -61,7 +63,7 @@ test('main module registers exclusively against generic LMS hooks', () => {
 });
 
 test('renderer registers all Study surfaces, Hub view, coursework, accounts, spotlight, and MCP cards', async () => {
-  const seen = { views: [], surfaces: [], capabilities: [], coursework: [], accounts: [], status: [], importSources: [], scopes: [], courseProviders: 0, mcpCards: [], shortcuts: [], helpPages: [] };
+  const seen = { views: [], surfaces: [], capabilities: [], coursework: [], accounts: [], status: [], importSources: [], scopes: [], courseProviders: 0, mcpCards: [], shortcuts: [], helpPages: [], layers: [] };
   delete require.cache[require.resolve('../renderer/help')];
   require('../renderer/help');
   let initFn = null;
@@ -71,7 +73,16 @@ test('renderer registers all Study surfaces, Hub view, coursework, accounts, spo
   assert.equal(typeof initFn, 'function');
   const fakeEl = { querySelector: () => null, querySelectorAll: () => [] };
   await initFn({
-    invoke: async () => ({ success: true, authenticated: false, baseUrl: '', userInfo: null, data: {} }),
+    invoke: async () => ({
+      success: true,
+      authenticated: false,
+      baseUrl: '',
+      userInfo: null,
+      data: {
+        assignments: [{ id: 4, name: 'Essay', course_shortname: 'HIS1', duedate: 1000, effective_duedate: 2000 }, { id: 5, name: 'Open ended', duedate: 0 }],
+        assessments: [{ id: 9, name: 'Quiz 1', timeclose: 3000 }],
+      },
+    }),
     on() {},
     toast() {},
     render() {},
@@ -85,11 +96,17 @@ test('renderer registers all Study surfaces, Hub view, coursework, accounts, spo
     study: { addImportSource: (d) => seen.importSources.push(d.id) },
     spotlight: { addScope: (d) => seen.scopes.push(d.id), addCourseProvider: () => { seen.courseProviders += 1; } },
     sync: { onHydrate() {}, register() {} },
+    calendar: { addLayer: (d) => seen.layers.push(d) },
     mcp: { addToolCard: (d) => seen.mcpCards.push(d.name) },
     shortcuts: { on: (name) => seen.shortcuts.push(name) },
     help: { addPages: (list) => seen.helpPages.push(...list.map((p) => p.id)) },
   });
   assert.deepEqual(seen.views, ['moodle']);
+  // The calendar needs a start, and the item to open when it is clicked.
+  assert.deepEqual(seen.layers[0].items().map((i) => [i.start.getTime(), i.title, i.view, i.coursework]), [
+    [2000000, 'Essay', 'moodle', { kind: 'assignments', id: 4 }],
+    [3000000, 'Quiz 1 closes', 'moodle', { kind: 'assessments', id: 9 }],
+  ]);
   // Every manifest shortcut has a handler, and the Moodle Hub's Help pages come with the addon.
   assert.deepEqual(seen.shortcuts.sort(), require('../addon.json').shortcuts.filter((s) => !s.view).map((s) => s.name).sort());
   assert.deepEqual(seen.helpPages, ['moodle-courses', 'assignments', 'quizzes-grades', 'moodle-addon-logins']);
@@ -292,6 +309,7 @@ test('sign-in presets keep their fields and own sign-in, and search commands ope
     study: { addImportSource: noop },
     spotlight: { addScope: noop, addCourseProvider: noop },
     sync: { onHydrate: noop, register: noop },
+    calendar: { addLayer: noop },
     mcp: { addToolCard: noop },
     shortcuts: { on: noop },
     help: { addPages: noop },
@@ -323,6 +341,7 @@ test('a sync lists the files of every course, not only the first twelve', async 
   const store = new Map();
   mainMod.activate({
     id: 'moodle',
+    dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'pk-moodle-')),
     settings: { get: () => store.get('settings') || {}, set: (v) => store.set('settings', v) },
     secrets: { get: (k) => store.get(k) || '', set: (k, v) => store.set(k, v), clear: () => store.clear() },
     data: { readJson: (_f, fb) => fb, writeJson: (f, v) => { written[f] = v; }, deleteFile() {} },
@@ -383,5 +402,116 @@ test('grades, announcements and material search cover every active course', asyn
     assert.equal(read.length, 30);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a course document opens in PolyKit\'s reader; anything else, or an older PolyKit, keeps the preview', async () => {
+  const defined = {};
+  const elements = {};
+  const element = () => ({ innerHTML: '', textContent: '', dataset: {}, style: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], setAttribute() {}, before() {} });
+  const before = { features: globalThis.PolyKitFeatures, document: globalThis.document };
+  globalThis.PolyKitFeatures = { define: (name, factory) => { defined[name] = factory; return factory; } };
+  globalThis.document = { addEventListener() {}, createElement: element, querySelectorAll: () => [], querySelector: () => null };
+  try {
+    delete require.cache[require.resolve('../renderer/features/content')];
+    require('../renderer/features/content');
+    const opened = [];
+    const documents = { canOpen: ({ name }) => /\.(pdf|docx)$/.test(name), open: async (doc) => { opened.push(doc); return true; } };
+    const mount = (api) => defined.moodleContent({
+      state: {}, features: {},
+      api: { polykit: {}, $: (id) => (elements[id] ||= element()), esc: String, safeText: String, formatBytes: String, toast() {}, ...api },
+    });
+    const doc = { title: 'Week 1', fileUrl: 'https://moodle.example/pluginfile.php/1/week1.pdf', filename: 'week1.pdf', mimetype: 'application/pdf', courseId: 3 };
+    await mount({ documents }).openDocPreview(doc);
+    assert.deepEqual(opened, [{ name: 'week1.pdf', mimetype: 'application/pdf', fileurl: doc.fileUrl, courseId: 3 }]);
+
+    await mount({ documents }).openDocPreview({ title: 'A page', html: '<p>Hi</p>' }).catch(() => {});
+    await mount({}).openDocPreview(doc).catch(() => {});
+    assert.equal(opened.length, 1, 'pages and older versions stay in the preview');
+
+    // The same for a file linked inside a forum post or page; other links go to the browser.
+    const browser = [];
+    const follow = (href, api = {}) => {
+      const a = { dataset: { extHref: href } };
+      mount({ documents, polykit: { window: { openExternal: (url) => browser.push(url) } }, ...api })
+        .bindMoodleLinks({ querySelectorAll: (s) => (s === '[data-ext-href]' ? [a] : []) });
+      a.onclick({ preventDefault() {} });
+    };
+    const linked = 'https://moodle.example/webservice/pluginfile.php/5/mod_forum/post/1/Reading%20list.pdf?forcedownload=1';
+    follow(linked);
+    assert.deepEqual(opened[1], { name: 'Reading list.pdf', fileurl: linked });
+    follow('https://moodle.example/mod/page/view.php?id=4.pdf');
+    follow('https://moodle.example/pluginfile.php/5/data.zip');
+    follow(linked, { documents: undefined });
+    assert.deepEqual([opened.length, browser.length], [2, 3]);
+    assert.equal(elements['doc-preview-title'].textContent, 'Week 1');
+  } finally {
+    Object.assign(globalThis, { PolyKitFeatures: before.features, document: before.document });
+  }
+});
+
+test('every page call passes what its main handler reads', () => {
+  const root = path.join(__dirname, '..');
+  const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : e.name.endsWith('.js') ? [path.join(dir, e.name)] : []));
+  const handlers = new Map();
+  for (const file of files(path.join(root, 'main'))) {
+    for (const [, name, args] of fs.readFileSync(file, 'utf8').matchAll(/handle\(\s*'(?:moodle:)?([\w:]+)',\s*(?:async\s*)?\(([^)]*)\)/g)) handlers.set(name, args);
+  }
+  assert.ok(handlers.size > 50);
+  const wrong = [];
+  for (const file of files(path.join(root, 'renderer'))) {
+    for (const [, page, direct, first] of fs.readFileSync(file, 'utf8').matchAll(/(?:polykit\.moodle\.(\w+)\(|invoke\('(\w+)',\s*)\s*([^\s)])/g)) {
+      const name = page || direct;
+      if (/^_\w*,\s*\{/.test(handlers.get(name) || '') && first !== '{') wrong.push(`${path.basename(file)}: ${name}`);
+    }
+  }
+  assert.deepEqual(wrong, [], 'the handler reads named fields, so the page must send an object');
+});
+
+test('everything a page asks the addon for exists', () => {
+  const root = path.join(__dirname, '..', 'renderer');
+  const mainText = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+  const adapter = mainText.slice(mainText.indexOf('const moodleApi = {'), mainText.indexOf('const moodleCtx = {'));
+  const has = new Set([...adapter.matchAll(/^ {6}([$\w]+)[,:]/gm)].map((m) => m[1]));
+  const used = [];
+  for (const name of fs.readdirSync(path.join(root, 'features'))) {
+    const text = fs.readFileSync(path.join(root, 'features', name), 'utf8');
+    if (!text.includes('pkRegistry.define(')) continue;
+    const exported = text.slice(text.lastIndexOf('\n  return {'));
+    for (const [, key] of exported.matchAll(/^ {4}(\w+),$/gm)) has.add(key);
+    for (const [, key] of text.matchAll(/appApi\.([$\w]+)/g)) used.push(`${name}: ${key}`);
+  }
+  assert.ok(used.length > 80);
+  assert.deepEqual(used.filter((u) => !has.has(u.split(': ')[1])), []);
+  // Nothing may be wired to a function that does nothing.
+  assert.doesNotMatch(adapter, /\(\) => \{\s*\}/);
+});
+
+test('Course Notebook opens the course\'s notebook, making it once', async () => {
+  const defined = {};
+  const before = { features: globalThis.PolyKitFeatures, document: globalThis.document };
+  globalThis.PolyKitFeatures = { define: (name, factory) => { defined[name] = factory; return factory; } };
+  globalThis.document = { addEventListener() {}, querySelectorAll: () => [], querySelector: () => null };
+  try {
+    delete require.cache[require.resolve('../renderer/features/content')];
+    require('../renderer/features/content');
+    const tree = [{ id: 'nb-1', kind: 'notebook', parentId: null, title: 'Other', courseCode: 'IT1' }];
+    const opened = [];
+    const feature = defined.moodleContent({
+      state: {}, features: {},
+      api: {
+        polykit: {}, $: () => null, esc: String, safeText: String, formatBytes: String, toast() {},
+        notes: { tree: async () => tree, create: async (spec) => { const node = { id: 'nb-2', parentId: null, ...spec }; tree.push(node); return node; } },
+        navigate: { open: async (target) => { opened.push(target); return true; } },
+      },
+    });
+    const course = { shortname: 'it8101', fullname: 'Networks' };
+    await feature.openCourseNotebook(course);
+    await feature.openCourseNotebook(course);
+    assert.deepEqual(opened, [{ kind: 'notebook', id: 'nb-2' }, { kind: 'notebook', id: 'nb-2' }]);
+    assert.equal(tree.length, 2, 'made only the first time');
+    assert.deepEqual([tree[1].title, tree[1].courseCode], ['IT8101 Networks', 'IT8101']);
+  } finally {
+    Object.assign(globalThis, { PolyKitFeatures: before.features, document: before.document });
   }
 });
