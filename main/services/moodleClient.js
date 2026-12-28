@@ -15,6 +15,7 @@ const { STALE_KEEP_MS, isStaleRead } = require('./moodle/staleCache');
 const { MOODLE_URL_HINT, normalizeMoodleUrl, discoverMoodleSite } = require('./moodle/moodleUrl');
 const { APP_VERSION } = require('./appVersion');
 const { parseCourseGrades } = require('./moodle/gradeHelpers');
+const { saysCorrect, namedOptions, acceptedTexts, readNumberAnswer } = require('./moodle/answerText');
 const {
   parseSubmissionStatus,
   applyExtensionDueDate,
@@ -2216,7 +2217,7 @@ class MoodleClient {
         Number.isFinite(markNum) && Number.isFinite(maxMarkNum) && maxMarkNum > 0 && markNum >= maxMarkNum;
       const statusStr = String(q?.status || q?.state || '');
       const isCorrectState =
-        isFullMark || (/\bcorrect\b/i.test(statusStr) && !/\bincorrect\b/i.test(statusStr));
+        isFullMark || saysCorrect(statusStr);
       const isIncorrectState = /\bincorrect\b/i.test(statusStr) && !isFullMark;
 
       // Capture inline content images inside .qtext (ignoring Moodle theme UI icons)
@@ -2302,23 +2303,7 @@ class MoodleClient {
 
         let correctIndices = [...new Set(checkedIndices)];
         if (!correctIndices.length && cleanAnswerHint) {
-          const hintLower = cleanAnswerHint.toLowerCase();
-          options.forEach((opt, idx) => {
-            if (opt.toLowerCase() === stripUnwrappedHint.toLowerCase()) correctIndices.push(idx);
-          });
-          if (!correctIndices.length) {
-            const parts = cleanAnswerHint
-              .split(/\s*(?:;|,\s+|\n)\s*/)
-              .map((s) => s.replace(/^['"]|['"]\.?$/g, '').trim().toLowerCase())
-              .filter(Boolean);
-            options.forEach((opt, idx) => {
-              const oLower = opt.toLowerCase();
-              if (parts.some((p) => p === oLower || (oLower.length >= 2 && p.includes(oLower))) || hintLower.includes(oLower)) {
-                correctIndices.push(idx);
-              }
-            });
-          }
-          correctIndices = [...new Set(correctIndices)];
+          correctIndices = namedOptions(options, cleanAnswerHint);
         }
         return { options, correctIndices, selectedTexts };
       };
@@ -2480,7 +2465,7 @@ class MoodleClient {
           ...(promptImageUrl ? { promptImageUrl, promptImageAlt } : {}),
           caseSensitive: false,
           answerText: ans,
-          acceptedAnswers: ans ? ans.split(/\s*(?:OR|,|;)\s*/i).map((x) => x.trim()).filter(Boolean) : [],
+          acceptedAnswers: acceptedTexts(ans),
           explanation: explParts.join('\n'),
           source: { kind: 'moodle_quiz', attemptId: aid, moodleType: rawType },
         });
@@ -2491,16 +2476,7 @@ class MoodleClient {
         if (!basePrompt) continue;
         const typed = String($('.answer input[type="text"], .answer input.form-control').attr('value') || '').trim();
         const rawAnsStr = cleanAnswerHint || (isCorrectState ? typed : '');
-        const tolMatch = rawAnsStr.match(/^(.*?)\s*[±+\/-]{1,2}\s*([0-9.]+)\s*(.*)$/);
-        const baseAnsPart = tolMatch ? tolMatch[1].trim() : rawAnsStr;
-        const tolerance = tolMatch && Number.isFinite(Number(tolMatch[2])) ? Number(tolMatch[2]) : 0;
-        const numMatch = baseAnsPart.match(/[-+]?\d+(?:\.\d+)?(?:e[+-]?\d+)?/i);
-        const numericAnswer = numMatch && Number.isFinite(Number(numMatch[0])) ? Number(numMatch[0]) : null;
-        const trailingUnit = tolMatch
-          ? String(tolMatch[3] || '').trim()
-          : numMatch
-            ? baseAnsPart.slice(baseAnsPart.indexOf(numMatch[0]) + numMatch[0].length).trim()
-            : '';
+        const { numericAnswer, tolerance, unit: trailingUnit } = readNumberAnswer(rawAnsStr);
 
         const explParts = [];
         if (feedback) explParts.push(feedback);

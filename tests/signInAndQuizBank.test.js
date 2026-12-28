@@ -93,3 +93,15 @@ test('a question type another addon parses comes from PolyKit\'s registry', () =
   mainMod.deactivate();
   assert.equal(parsers.parseWithFirstParser('coderunner', {}), null);
 });
+
+test('answers from a quiz review are read as Moodle means them', () => {
+  const { saysCorrect, namedOptions, acceptedTexts, readNumberAnswer } = require('../main/services/moodle/answerText');
+  assert.deepEqual(['Memory', 'Paris, France', 'TCP OR UDP', ''].map(acceptedTexts), [['Memory'], ['Paris, France'], ['TCP OR UDP', 'TCP', 'UDP'], []]);
+  const numbers = ['-9.8', '1.5e-3', '9.8 m/s2', '5 ± 0.1 kg', '5 +/- 0.1', '3,14', 'none'].map((text) => Object.values(readNumberAnswer(text)));
+  assert.deepEqual(numbers, [[-9.8, 0, ''], [0.0015, 0, ''], [9.8, 0, 'm/s2'], [5, 0.1, 'kg'], [5, 0.1, ''], [3.14, 0, ''], [null, 0, '']]);
+  assert.deepEqual(namedOptions(['1', '2', '10', '20'], '10, 20'), [2, 3], 'not the 1 and 2 inside 10 and 20');
+  assert.deepEqual(namedOptions(['Paris', 'Paris, France'], 'Paris, France'), [1]);
+  assert.deepEqual(namedOptions(['A cat', 'A dog'], '"A dog".'), [1]);
+  assert.deepEqual(namedOptions(['red, blue', 'green'], 'red, blue, green'), [0, 1]);
+  assert.deepEqual(['Correct', 'Partially correct', 'Incorrect', ''].map(saysCorrect), [true, false, false, false], 'half marks do not make the choice right');
+});
