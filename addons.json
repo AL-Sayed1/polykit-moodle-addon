@@ -43,6 +43,13 @@
       ],
       "versions": [
         {
+          "version": "1.2.1",
+          "polykit": "4.2.0",
+          "url": "https://github.com/AL-Sayed1/polykit-moodle-addon/releases/download/moodle-v1.2.1/moodle.pkaddon",
+          "sha256": "8b114543abc8ef205d392a7a660f59815914bec9ca89c9bd252b9bce12bfb826",
+          "size": 219406
+        },
+        {
           "version": "1.2.0",
           "polykit": "4.2.0",
           "url": "https://github.com/AL-Sayed1/polykit-moodle-addon/releases/download/moodle-v1.2.0/moodle.pkaddon",
