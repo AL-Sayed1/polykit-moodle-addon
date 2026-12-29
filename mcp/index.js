@@ -26,8 +26,8 @@ function page(key, list, { offset = 0, limit = 30 } = {}) {
 }
 
 function register(opts) {
-  const { server, z, data, registerTool, annotations } = opts;
-  const readCache = () => data.readJson('coursework_cache.json', {}) || {};
+  const { server, z, cache, registerTool, annotations } = opts;
+  const readCache = () => cache.readJson('coursework_cache.json', {}) || {};
   const ro = annotations?.READ_ONLY_ANNOTATIONS || { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
   const list = (key) => (Array.isArray(readCache()[key]) ? readCache()[key] : []);
   const inCourse = (items, courseId) => (courseId ? items.filter((x) => Number(x.course_id ?? x.courseId ?? x.courseid ?? x.course) === Number(courseId)) : items);

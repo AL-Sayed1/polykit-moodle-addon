@@ -2,6 +2,7 @@
 
 // Official Moodle LMS addon main module for PolyKit 4.0+.
 // Wires Moodle capabilities strictly through PolyKit's general-purpose addon APIs (no core shims).
+const fs = require('fs');
 const path = require('path');
 const { normalizeMoodleUrl, MOODLE_URL_HINT } = require('./services/moodle/moodleUrl');
 const { createDataProviders } = require('./services/moodle/dataProviders');
@@ -53,40 +54,56 @@ function normalizeFileUrl(rawUrl) {
 }
 
 function createAddonStateStore(api) {
-  const dataDir = api.dataDir || '';
+  // What Moodle answered lives in api.cache: it can be fetched again, and it belongs to the account on this computer.
+  const dataDir = api.cache.dir || '';
   const fallbackStore = dataDir ? createConfigStore({ dataDir }) : null;
+  /** Whose token it is and for which site. Kept beside the token, because settings may come from another computer. */
+  const readAccount = () => {
+    try {
+      return JSON.parse(api.secrets.get('account') || 'null');
+    } catch {
+      return null;
+    }
+  };
   const configPath = fallbackStore ? fallbackStore.getConfigPath() : path.join(process.cwd(), 'moodle_config.json');
 
   return {
     get() {
       const settings = api.settings.get() || {};
       const token = api.secrets.get('token') || '';
+      const account = token ? readAccount() || settings : settings;
       return {
-        baseUrl: String(settings.baseUrl || '').replace(/\/+$/, ''),
+        baseUrl: String(account.baseUrl || '').replace(/\/+$/, ''),
         token,
-        userInfo: settings.userInfo && typeof settings.userInfo === 'object' ? settings.userInfo : null,
+        userInfo: token && account.userInfo && typeof account.userInfo === 'object' ? account.userInfo : null,
       };
     },
     save({ baseUrl, token, userInfo }) {
-      const cur = api.settings.get() || {};
-      const next = { ...cur };
-      if (baseUrl !== undefined) next.baseUrl = normalizeMoodleUrl(baseUrl);
-      if (userInfo !== undefined) next.userInfo = userInfo || null;
-      api.settings.set(next);
+      const was = this.get();
+      const site = baseUrl !== undefined ? normalizeMoodleUrl(baseUrl) : was.baseUrl;
+      const { userInfo: _old, ...settings } = api.settings.get() || {};
+      if (site !== settings.baseUrl || _old !== undefined) api.settings.set({ ...settings, baseUrl: site }); // the site to offer next time
+      if (token !== undefined ? token : was.token) api.secrets.set('account', JSON.stringify({ baseUrl: site, userInfo: (userInfo !== undefined ? userInfo : was.userInfo) || null }));
       if (token !== undefined) {
         if (token) {
           api.secrets.set('token', String(token));
           api.log.redact(String(token));
         } else {
           api.secrets.set('token', '');
+          api.secrets.set('account', '');
         }
       }
       return this.get();
     },
     clear() {
       api.secrets.clear();
-      const cur = api.settings.get() || {};
-      api.settings.set({ ...cur, userInfo: null });
+    },
+    /** Up to 1.2.1 the account was in settings, and what Moodle answered in the data folder. */
+    moveOldFiles() {
+      if (api.secrets.get('token') && !readAccount()) this.save({});
+      const old = api.data.readJson(CACHE_FILE, null);
+      if (old && !api.cache.readJson(CACHE_FILE, null) && api.secrets.get('token')) api.cache.writeJson(CACHE_FILE, old);
+      for (const name of [CACHE_FILE, 'moodle_cache.json', 'image_cache', STAGED_DIR]) fs.rmSync(path.join(api.dataDir, name), { recursive: true, force: true });
     },
     // ConfigStore interface expected by MoodleClient.
     getConfigPath: () => configPath,
@@ -128,6 +145,7 @@ function activate(api) {
   }
   const stateStore = createAddonStateStore(api);
   moveLegacySignIn(api, stateStore);
+  stateStore.moveOldFiles();
   const initial = stateStore.get();
   if (initial.token) api.log.redact(initial.token);
 
@@ -173,7 +191,7 @@ function activate(api) {
     id: 'assignments',
     check: async ({ nowSec, thresholdsHours }) => {
       if (!client.isAuthenticated) return [];
-      const cached = api.data.readJson(CACHE_FILE, {}) || {};
+      const cached = api.cache.readJson(CACHE_FILE, {}) || {};
       const out = [];
       for (const a of Array.isArray(cached.assignments) ? cached.assignments : []) {
         const due = Number(a.effective_duedate || a.duedate || 0);
@@ -191,7 +209,7 @@ function activate(api) {
     id: 'quizzes',
     check: async ({ nowSec, thresholdsHours }) => {
       if (!client.isAuthenticated) return [];
-      const cached = api.data.readJson(CACHE_FILE, {}) || {};
+      const cached = api.cache.readJson(CACHE_FILE, {}) || {};
       const out = [];
       for (const q of Array.isArray(cached.assessments) ? cached.assessments : []) {
         const close = Number(q.timeclose || 0);
@@ -243,7 +261,7 @@ function activate(api) {
     client.logout();
     stateStore.clear();
     client.reloadConfig();
-    api.data.deleteFile(CACHE_FILE);
+    api.cache.deleteFile(CACHE_FILE);
     api.emit('auth-changed', { authenticated: false, baseUrl: '', userInfo: null });
     await api.electron?.session?.fromPartition?.(ipcActivities.MOODLE_WEB_PARTITION)?.clearStorageData?.();
   }
@@ -259,17 +277,17 @@ function activate(api) {
     session: electronMod.session,
     moodleClient: client,
     downloads: api.downloads,
-    stagedDir: path.join(api.dataDir, STAGED_DIR),
+    stagedDir: path.join(api.cache.dir, STAGED_DIR),
     getMainWindow: () => electronMod.BrowserWindow?.getAllWindows?.()?.[0] || null,
     emit: (name, payload) => api.emit(name, payload),
     /** Work was saved or handed in: Today, the calendar and the AI tools read the synced copy, so it changes too. */
     onSubmissionChanged(assignId, status) {
-      const payload = api.data.readJson(CACHE_FILE, null);
+      const payload = api.cache.readJson(CACHE_FILE, null);
       const hit = payload?.assignments?.find((a) => Number(a.id) === Number(assignId));
       if (!hit || !status) return;
       hit.submission_status = status;
       hit.status = assignmentStatus(hit);
-      api.data.writeJson(CACHE_FILE, payload);
+      api.cache.writeJson(CACHE_FILE, payload);
       api.emit('coursework-updated', payload);
     },
   };
@@ -310,13 +328,13 @@ function activate(api) {
     return { success: true };
   });
 
-  api.ipc.handle('cached', () => ({ success: true, data: api.data.readJson(CACHE_FILE, {}) || {} }));
+  api.ipc.handle('cached', () => ({ success: true, data: api.cache.readJson(CACHE_FILE, {}) || {} }));
 
   async function runSync(force) {
     const { token } = stateStore.get();
     // Without the course list there is nothing to sync, so a failure here leaves the last sync as it was.
     const courses = await client.getCourses(force);
-    const prev = api.data.readJson(CACHE_FILE, {}) || {};
+    const prev = api.cache.readJson(CACHE_FILE, {}) || {};
     let missed = 0;
     /** Keeps what the last sync had for a part Moodle could not be asked about now. A part the site refuses is empty. */
     const orKeep = async (promise, kept) => {
@@ -393,7 +411,7 @@ function activate(api) {
       materials,
       teachers,
     };
-    api.data.writeJson(CACHE_FILE, payload);
+    api.cache.writeJson(CACHE_FILE, payload);
     client.flushDiskCache();
     api.emit('coursework-updated', payload);
     return { success: true, data: payload, ...(missed ? { partial: true, message: 'Moodle did not answer for everything, so some pages show the last sync.' } : {}) };
