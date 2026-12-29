@@ -1,4 +1,32 @@
 {
-  "category": "LMS",
-  "summary": "Connect any Moodle site for courses, assignments, grades, quizzes, offline files, Study Hub quiz imports, and read-only AI tools."
+  "category": "Courses",
+  "tags": [
+    "Assignments",
+    "Deadlines",
+    "Offline files",
+    "AI tools"
+  ],
+  "summary": "Your Moodle courses, deadlines and grades, inside PolyKit.",
+  "description": [
+    "Sign in to your university’s Moodle once, and your courses, assignments, quizzes, grades and announcements live next to your notes.",
+    "Deadlines show up on Today and in the Calendar by themselves. Keep a course offline to read its files on the bus, and turn a quiz you have finished into a Study Hub deck."
+  ],
+  "pictures": [
+    {
+      "file": "store/1.webp",
+      "caption": "Every course, with its files ready to read"
+    },
+    {
+      "file": "store/2.webp",
+      "caption": "Hand in work without opening a browser"
+    },
+    {
+      "file": "store/3.webp",
+      "caption": "Quizzes, and when they close"
+    },
+    {
+      "file": "store/4.webp",
+      "caption": "Deadlines arrive on Today by themselves"
+    }
+  ]
 }
