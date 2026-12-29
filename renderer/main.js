@@ -22,13 +22,13 @@
     if (!n) return '';
     return new Date(n * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   };
+  // The colours and the order PolyKit itself uses, so a course looks the same in Tasks and on the Calendar.
   const COURSE_PALETTE = [
     'var(--course-c0, #e09132)', 'var(--course-c1, #58b2ba)', 'var(--course-c2, #6f9ceb)',
     'var(--course-c3, #9c88ff)', 'var(--course-c4, #e17055)', 'var(--course-c5, #47b881)',
-    'var(--course-c6, #d978a6)', 'var(--course-c7, #c2a04f)',
   ];
   const courseColor = (key) => {
-    const s = String(key || 'course');
+    const s = String(key || 'POLY').toUpperCase().replace(/[^A-Z0-9]/g, '');
     let h = 0;
     for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0;
     return COURSE_PALETTE[h % COURSE_PALETTE.length];
