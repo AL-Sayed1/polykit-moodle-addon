@@ -107,7 +107,7 @@
       ] },
       { id: 'plan', title: 'Plan around it', blocks: [
         ['cards', [
-          ['check', '+ Add to Tasks', 'Makes a task with the due date and time. It is high priority if it is due within 48 hours.'],
+          ['check', 'Plan It', 'Opens the assignment as a task beside the page: choose a day to do it, set a reminder, add a checklist, notes and links. Assignments are in **Tasks** and the **Calendar** by themselves.'],
           ['calendar', '+ Calendar', 'Adds the deadline to Outlook, Google Calendar or an .ics file, whichever you chose in Settings.'],
           ['spark', '☆ Pin', 'Keeps it at the top of the list and on the **Pinned Assignments** strip on Today.'],
           ['bridge', 'Copy AI Prompt', 'Copies a prompt for your AI app that loads the brief and starter files through PolyKit and helps you work through it. You still submit yourself.'],
@@ -130,7 +130,7 @@
       { id: 'quizzes', title: 'Quizzes', blocks: [
         ['p', 'Press {ui:Quizzes} in Moodle Hub, or {key:Alt+3}. The left side lists your courses with how many quizzes are open, and the right side shows a card for each quiz. Switch between {ui:All Quizzes}, {ui:Open & Upcoming} and {ui:Closed}.'],
         ['p', 'A pill on each card tells you whether it is open now, closing soon, opening later or closed. Each card also shows the time limit and how many attempts you get. Press {ui:Attempts} to see each attempt with its state, date and score, and your best grade.'],
-        ['p', '{ui:+ Add to Tasks} makes a task due when the quiz closes, and {ui:Calendar} sends the close time to your calendar. You take the quiz itself on Moodle with {ui:Open in Moodle ↗}.'],
+        ['p', '{ui:Plan It} opens the quiz as a task beside the page, to choose a day to prepare or set a reminder, and {ui:Calendar} sends the close time to your calendar. You take the quiz itself on Moodle with {ui:Open in Moodle ↗}.'],
         ['launch', [['quiz: ', 'Find a quiz']]],
         ['tip', 'Turn on **Moodle Quizzes Closing Soon** in Settings, under Notifications, for a desktop alert before an open quiz closes. It is off until you turn it on.'],
       ] },

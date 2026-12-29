@@ -434,7 +434,6 @@
     const pane = $('assign-detail-pane');
     const st = a.submission_status;
     const pinned = isPinned(a.id);
-    const inTasks = () => (state.todos || []).some((t) => Number(t.assignmentId) === Number(a.id));
     const graded = st?.grading_status === 'graded';
     pane.innerHTML = `
       <div class="assign-detail-inner">
@@ -445,7 +444,7 @@
           </div>
           <div class="wrap-flex">
             <button type="button" class="btn btn-pin btn-sm ${pinned ? 'pinned' : ''}" id="btn-pin-assign">${pinned ? '★ Pinned' : '☆ Pin'}</button>
-            <button type="button" class="btn btn-sm" id="btn-assign-add-todo"${inTasks() ? ' disabled' : ''}>${inTasks() ? '✓ In Tasks' : '+ Add to Tasks'}</button>
+            <button type="button" class="btn btn-sm" id="btn-assign-plan" title="Choose a day to do it, set a reminder, add a checklist or notes">${esc(appApi.planLabel('assignments', a.id))}</button>
             <button type="button" class="btn btn-sm" id="btn-assign-add-outlook">+ Calendar</button>
             <button type="button" class="btn btn-ai btn-sm" id="btn-copy-ide-prompt">Copy AI Prompt</button>
             <button type="button" class="btn btn-sm" id="btn-open-assign-web">Moodle ↗</button>
@@ -490,28 +489,7 @@
     const retry = $('btn-assign-status-retry');
     if (retry) retry.onclick = () => selectAssignment(a.id);
 
-    $('btn-assign-add-todo').onclick = async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true; // a second click would add it twice
-      const due = dueOf(a) ? new Date(dueOf(a) * 1000) : null;
-      const two = (n) => String(n).padStart(2, '0');
-      const res = await polykit.tasks.create({
-        title: a.name,
-        courseCode: a.course_shortname,
-        dueDate: due ? `${due.getFullYear()}-${two(due.getMonth() + 1)}-${two(due.getDate())}` : '',
-        dueTime: due ? `${two(due.getHours())}:${two(due.getMinutes())}` : '',
-        priority: due && due - Date.now() < 48 * 3600000 ? 'high' : 'normal',
-        assignmentId: a.id,
-      });
-      if (res?.success) {
-        state.todos = res.todos || [];
-        btn.textContent = '✓ In Tasks';
-        toast('Added to Tasks');
-      } else {
-        btn.disabled = false;
-        toast(res?.message || 'Could not add it to Tasks.');
-      }
-    };
+    $('btn-assign-plan').onclick = () => appApi.plan('assignments', a.id);
 
     $('btn-assign-add-outlook').onclick = async () => {
       const res = await polykit.tasks.sendToOutlook({

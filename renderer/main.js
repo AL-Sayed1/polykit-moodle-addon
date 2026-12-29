@@ -153,13 +153,18 @@
 
     // Pins and tasks are PolyKit's own, so they are read from it, and again when an addon or AI tool changes them.
     const readTasks = async () => {
-      const res = await pkRoot.polykit?.tasks?.getState?.().catch(() => null); // no list: the pins and "In Tasks" marks stay off
+      const res = await pkRoot.polykit?.tasks?.getState?.().catch(() => null); // no list: the pins and planned days stay off
       if (!res?.success) return;
       state.pinnedIds = res.pinnedAssignmentIds || [];
       state.todos = res.todos || [];
     };
     readTasks();
     pkRoot.polykit?.tasks?.onChanged?.(readTasks);
+    // A day chosen in the task panel shows on the button here at once.
+    api.tasks.onChange(async () => {
+      await readTasks();
+      redrawIfIdle();
+    });
 
     // Hydrate OfflineVault status for Keep Offline buttons.
     if (pkRoot.polykit?.vault?.status) {
@@ -503,6 +508,15 @@
         || cache.teachers.filter((t) => String(t.courseId) === String(course.id)),
       // A pin is "moodle:<id>". PolyKit 4.1 and older saved only the number.
       isPinned: (id) => state.pinnedIds.some((pin) => pin === `moodle:${id}` || pin === Number(id)),
+      // Assignments and quizzes are in Tasks by themselves (PolyKit 4.4.0). The button opens that task beside the page.
+      planLabel: (kind, id) => {
+        const task = state.todos.find((t) => t.coursework?.provider === 'moodle' && t.coursework.kind === kind && t.coursework.id === String(id));
+        if (!task?.planDate || task.completed) return 'Plan It';
+        return `Planned for ${new Date(`${task.planDate}T12:00:00`).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}`;
+      },
+      plan: (kind, id) => {
+        if (!api.tasks.open({ kind, id: String(id) })) api.toast('Moodle has not sent this one yet. Sync and try again.');
+      },
       togglePinAssignment: async (id) => {
         const r = await pkRoot.polykit.tasks.togglePin(state.pinnedIds.includes(Number(id)) ? Number(id) : `moodle:${id}`);
         if (!r?.success) {

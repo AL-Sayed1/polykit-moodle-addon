@@ -12,7 +12,7 @@ const mcpMod = require('../mcp/index');
 test('addon.json manifest is valid for PolyKit 4.2+', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'addon.json'), 'utf8'));
   assert.equal(manifest.id, 'moodle');
-  assert.equal(manifest.polykit, '>=4.2.0');
+  assert.equal(manifest.polykit, '>=4.4.0');
   assert.equal(manifest.main, 'main/index.js');
   assert.equal(manifest.mcp, 'mcp/index.js');
   assert.ok(manifest.logo, 'manifest.logo must be set');
@@ -97,6 +97,7 @@ test('renderer registers all Study surfaces, Hub view, coursework, accounts, spo
     spotlight: { addScope: (d) => seen.scopes.push(d.id), addCourseProvider: () => { seen.courseProviders += 1; } },
     sync: { onHydrate() {}, register() {} },
     calendar: { addLayer: (d) => seen.layers.push(d) },
+    tasks: { onChange() {}, open: () => true },
     mcp: { addToolCard: (d) => seen.mcpCards.push(d.name) },
     shortcuts: { on: (name) => seen.shortcuts.push(name) },
     help: { addPages: (list) => seen.helpPages.push(...list.map((p) => p.id)) },
@@ -310,6 +311,7 @@ test('sign-in presets keep their fields and own sign-in, and search commands ope
     spotlight: { addScope: noop, addCourseProvider: noop },
     sync: { onHydrate: noop, register: noop },
     calendar: { addLayer: noop },
+    tasks: { onChange: noop, open: () => true },
     mcp: { addToolCard: noop },
     shortcuts: { on: noop },
     help: { addPages: noop },

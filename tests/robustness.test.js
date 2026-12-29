@@ -323,7 +323,7 @@ function assignmentsPage({ list, invoke }) {
   };
   const api = {
     $, state, esc, toast() {}, courseColor: () => '', formatBytes: String, copyText() {}, sanitizeMoodleHtml: String, bindMoodleLinks() {}, hydrateMoodleImages() {},
-    isPinned: () => false, togglePinAssignment() {}, statusPill: (a) => `[${a.submission_status?.status || (a.checkingStatus ? 'checking' : 'unknown')}]`,
+    isPinned: () => false, togglePinAssignment() {}, plan() {}, planLabel: () => 'Plan It', statusPill: (a) => `[${a.submission_status?.status || (a.checkingStatus ? 'checking' : 'unknown')}]`,
     polykit: { moodle: invoke, tasks: {}, window: {} },
   };
   const { factory } = require('../renderer/features/assignments');

@@ -6,7 +6,7 @@
   "author": "AL-Sayed1",
   "homepage": "https://github.com/AL-Sayed1/polykit-moodle-addon",
   "logo": "logo.png",
-  "polykit": ">=4.2.0",
+  "polykit": ">=4.4.0",
   "main": "main/index.js",
   "mcp": "mcp/index.js",
   "renderer": {

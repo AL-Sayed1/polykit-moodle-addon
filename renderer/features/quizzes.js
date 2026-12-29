@@ -39,16 +39,6 @@
   }
 
 
-  function isQuizInTasks(q) {
-    const titleNeedle = `${q.course_shortname ? `${q.course_shortname}: ` : ''}${q.name}`.trim().toLowerCase();
-    return (state.todos || []).some(
-      (t) =>
-        (t.source === 'moodle_quiz' && Number(t.quizId) === Number(q.id)) ||
-        String(t.title || '').trim().toLowerCase() === titleNeedle
-    );
-  }
-
-
   function populateQuizCourseFilter() {
     const sel = $('quiz-course-filter');
     const masterEl = $('quizzes-course-master-list');
@@ -181,7 +171,6 @@
     box.innerHTML = filtered
       .map((q) => {
         const st = getQuizStatusInfo(q, nowSec);
-        const inTasks = isQuizInTasks(q);
         const color = courseColor(q.course_shortname);
         return `
         <div data-quiz-card="${q.id}" class="quiz-card ${st.key === 'closed' ? 'quiz-card-closed' : ''}" style="border-left: 3px solid ${color};">
@@ -219,9 +208,7 @@
 
           <div class="quiz-card-actions">
             <div class="wrap-flex" style="gap:6px;">
-              <button type="button" class="btn btn-sm ${inTasks ? '' : 'btn-primary'}" data-quiz-task="${q.id}" ${inTasks ? 'disabled' : ''}>
-                ${inTasks ? '✓ In Tasks' : '+ Add to Tasks'}
-              </button>
+              <button type="button" class="btn btn-sm" data-quiz-plan="${q.id}" title="Choose a day to prepare, set a reminder, add a checklist or notes">${esc(appApi.planLabel('assessments', q.id))}</button>
               <button type="button" class="btn btn-sm" data-quiz-cal="${q.id}">Calendar</button>
               <button type="button" class="btn btn-sm" data-quiz-attempts="${q.id}">Attempts</button>
               <button type="button" class="btn btn-sm" data-quiz-to-deck="${q.id}">+ Send to Deck</button>
@@ -296,39 +283,8 @@
       };
     });
 
-    box.querySelectorAll('[data-quiz-task]').forEach((btn) => {
-      btn.onclick = async () => {
-        const q = allQuizzes.find((item) => Number(item.id) === Number(btn.dataset.quizTask));
-        if (!q) return;
-        btn.disabled = true; // a second click would add it twice
-        const closeDate = q.timeclose ? new Date(Number(q.timeclose) * 1000) : null;
-        const pad2 = (n) => String(n).padStart(2, '0');
-        const dueDate = closeDate && !Number.isNaN(closeDate.getTime())
-          ? `${closeDate.getFullYear()}-${pad2(closeDate.getMonth() + 1)}-${pad2(closeDate.getDate())}`
-          : '';
-        const dueTime = closeDate && !Number.isNaN(closeDate.getTime())
-          ? `${pad2(closeDate.getHours())}:${pad2(closeDate.getMinutes())}`
-          : '';
-        const priority = closeDate && closeDate - Date.now() <= 48 * 3600000 ? 'high' : 'normal';
-        const res = await polykit.tasks.create({
-          title: `${q.course_shortname ? `${q.course_shortname}: ` : ''}${q.name}`,
-          notes: `Moodle Quiz${q.timelimit ? ` (${Math.round(q.timelimit / 60)} min)` : ''}${q.url ? `\n${q.url}` : ''}`,
-          dueDate,
-          dueTime,
-          courseCode: q.course_shortname || '',
-          priority,
-          source: 'moodle_quiz',
-          quizId: q.id,
-        });
-        if (res?.success) {
-          state.todos = res.todos || state.todos;
-          renderQuizzesTab();
-          toast('Quiz added to Tasks');
-        } else {
-          btn.disabled = false;
-          toast(res?.message || 'Could not add quiz to Tasks');
-        }
-      };
+    box.querySelectorAll('[data-quiz-plan]').forEach((btn) => {
+      btn.onclick = () => appApi.plan('assessments', btn.dataset.quizPlan);
     });
 
     box.querySelectorAll('[data-quiz-cal]').forEach((btn) => {
