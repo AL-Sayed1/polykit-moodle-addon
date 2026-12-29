@@ -9,10 +9,10 @@ const path = require('path');
 const mainMod = require('../main/index');
 const mcpMod = require('../mcp/index');
 
-test('addon.json manifest is valid for PolyKit 4.2+', () => {
+test('addon.json manifest is valid for PolyKit 4.4+', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'addon.json'), 'utf8'));
   assert.equal(manifest.id, 'moodle');
-  assert.equal(manifest.polykit, '>=4.2.0');
+  assert.equal(manifest.polykit, '>=4.4.0');
   assert.equal(manifest.main, 'main/index.js');
   assert.equal(manifest.mcp, 'mcp/index.js');
   assert.ok(manifest.logo, 'manifest.logo must be set');
@@ -37,6 +37,7 @@ test('main module registers exclusively against generic LMS hooks', () => {
     settings: { get: () => store.get('settings') || {}, set: (v) => store.set('settings', v) },
     secrets: { get: (k) => store.get(`s:${k}`) || '', set: (k, v) => store.set(`s:${k}`, v), clear: () => store.delete('s:token') },
     data: { readJson: (_f, fb) => fb, writeJson() {}, deleteFile() {} },
+    cache: { dir: fs.mkdtempSync(path.join(os.tmpdir(), 'pk-moodle-')), readJson: (_f, fb) => fb, writeJson() {}, deleteFile() {} },
     log: { redact() {}, info() {}, warn() {}, error() {} },
     emit() {},
     onSignOut() {},
@@ -135,7 +136,7 @@ test('mcp module registers all 4 read-only Moodle tools', () => {
   mcpMod.register({
     server: {},
     z: zStub,
-    data: { readJson: () => ({ courses: [{ id: 1, shortname: 'IT101' }], assignments: many }) },
+    cache: { readJson: () => ({ courses: [{ id: 1, shortname: 'IT101' }], assignments: many }) },
     registerTool: (_srv, def) => tools.push(def),
     annotations: { READ_ONLY_ANNOTATIONS: { readOnlyHint: true } },
   });
@@ -344,7 +345,8 @@ test('a sync lists the files of every course, not only the first twelve', async 
     dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'pk-moodle-')),
     settings: { get: () => store.get('settings') || {}, set: (v) => store.set('settings', v) },
     secrets: { get: (k) => store.get(k) || '', set: (k, v) => store.set(k, v), clear: () => store.clear() },
-    data: { readJson: (_f, fb) => fb, writeJson: (f, v) => { written[f] = v; }, deleteFile() {} },
+    data: { readJson: (_f, fb) => fb, writeJson() {}, deleteFile() {} },
+    cache: { dir: fs.mkdtempSync(path.join(os.tmpdir(), 'pk-moodle-')), readJson: (_f, fb) => fb, writeJson: (f, v) => { written[f] = v; }, deleteFile() {} },
     log: { redact() {}, info() {}, warn() {}, error() {} },
     emit() {},
     onSignOut() {},

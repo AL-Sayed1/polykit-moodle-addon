@@ -22,6 +22,7 @@ function fakeApi() {
     settings: { get: () => values.get('settings') || {}, set: (v) => values.set('settings', v) },
     secrets: { get: (k) => values.get(`s:${k}`) || '', set: (k, v) => values.set(`s:${k}`, v), clear: () => values.delete('s:token') },
     data: { readJson: (_f, fb) => fb, writeJson() {}, deleteFile() {} },
+    cache: { dir: path.join(root, 'addon-cache', 'moodle'), readJson: (_f, fb) => fb, writeJson() {}, deleteFile() {} },
     log: { redact() {}, info() {}, warn() {}, error() {} },
     emit() {},
     onSignOut() {},
@@ -46,7 +47,7 @@ test('the old plaintext sign-in moves into the encrypted store and the file goes
   assert.equal(values.get('settings').baseUrl, 'https://lms.example.test');
   assert.equal(fs.existsSync(legacy), false);
   assert.equal((await call('status')).authenticated, true);
-  assert.equal(path.dirname(mainMod._getState().client.configPath), path.resolve(api.dataDir));
+  assert.equal(path.dirname(mainMod._getState().client.configPath), path.resolve(api.cache.dir));
   mainMod.deactivate();
 });
 
