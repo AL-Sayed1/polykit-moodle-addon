@@ -339,6 +339,15 @@ class MoodleClient {
     return null;
   }
 
+  /** When the oldest saved answer about assignments and quiz attempts that a sync may still use was read (epoch ms). */
+  workReadAt(now = Date.now()) {
+    let oldest = now;
+    for (const [key, entry] of this.cache) {
+      if (/^(assignments|sub_status|quiz_attempts):/.test(key) && now - entry.ts < CACHE_TTL_MS && entry.ts < oldest) oldest = entry.ts;
+    }
+    return oldest;
+  }
+
   _setCached(key, data) {
     if (isStaleRead()) return;
     this._ensureDiskCacheLoaded();

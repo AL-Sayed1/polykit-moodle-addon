@@ -287,6 +287,7 @@ function activate(api) {
       if (!hit || !status) return;
       hit.submission_status = status;
       hit.status = assignmentStatus(hit);
+      payload.workAt = new Date().toISOString();
       api.cache.writeJson(CACHE_FILE, payload);
       api.emit('coursework-updated', payload);
     },
@@ -332,6 +333,8 @@ function activate(api) {
 
   async function runSync(force) {
     const { token } = stateStore.get();
+    // How new the work's statuses are: a sync may use answers saved in the last hour.
+    let workAt = force ? Date.now() : client.workReadAt();
     // Without the course list there is nothing to sync, so a failure here leaves the last sync as it was.
     const courses = await client.getCourses(force);
     const prev = api.cache.readJson(CACHE_FILE, {}) || {};
@@ -347,11 +350,17 @@ function activate(api) {
         return Array.isArray(kept) ? kept : [];
       }
     };
+    const orKeepWork = async (promise, kept) => {
+      const before = missed;
+      const got = await orKeep(promise, kept);
+      if (missed > before) workAt = Math.min(workAt, Date.parse(prev.workAt || prev.syncedAt) || 0);
+      return got;
+    };
     const ofCourse = (list, id) => (list || []).filter((x) => String(x.courseId) === String(id));
 
     const [assignments, quizzes, grades, announcements, updates, messages] = await Promise.all([
-      orKeep(client.getAssignments({ includeStatus: true, forceRefresh: force }), prev.assignments),
-      orKeep(client.getQuizzes(null, force), prev.assessments),
+      orKeepWork(client.getAssignments({ includeStatus: true, forceRefresh: force }), prev.assignments),
+      orKeepWork(client.getQuizzes(null, force), prev.assessments),
       orKeep(client.getGrades(force), prev.grades),
       orKeep(client.getAnnouncements(15, force), prev.announcements),
       orKeep(client.getRecentUpdates({ forceRefresh: force }).then((r) => r.updates), prev.updates),
@@ -370,7 +379,7 @@ function activate(api) {
     const assessments = [];
     for (const q of quizzes) {
       const open = q.timeclose > nowSec && !(q.timeopen > nowSec);
-      const found = open ? await orKeep(client.getQuizAttempts(q.id, force).then((r) => r.attempts), null) : null;
+      const found = open ? await orKeepWork(client.getQuizAttempts(q.id, force).then((r) => r.attempts), null) : null;
       const finished = found ? found.filter((a) => a.state === 'finished').length : 0;
       const old = prevQuiz.get(String(q.id));
       assessments.push(found?.length || !old?.status
@@ -401,6 +410,7 @@ function activate(api) {
     if (stateStore.get().token !== token) throw new Error('The Moodle account changed while syncing.');
     const payload = {
       syncedAt: new Date().toISOString(),
+      workAt: new Date(workAt).toISOString(),
       courses,
       assignments: assignments.map((a) => ({ ...a, status: assignmentStatus(a) })),
       assessments,

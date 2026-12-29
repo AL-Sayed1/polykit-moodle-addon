@@ -700,6 +700,9 @@
         return kind === 'courses' ? list.map((c) => ({ ...c, active: c.is_active !== false })) : list;
       },
       openItem,
+      // Another computer may use another account: PolyKit keeps its tasks apart by this.
+      account: () => (auth.baseUrl && auth.userInfo?.userid ? { site: auth.baseUrl, user: auth.userInfo.userid } : null),
+      syncedAt: () => cache.workAt || cache.syncedAt || '',
     });
 
     // Account card in Settings -> Accounts + unified sidebar Account card profile.

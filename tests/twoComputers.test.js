@@ -96,3 +96,41 @@ test('coming from 1.2.1: the account and the saved copy move out of what travels
   assert.deepEqual([c.settings, fs.readdirSync(c.data.dir)], [{ baseUrl: 'https://a.example.edu', other: 1 }, []]);
   mainMod.deactivate();
 });
+
+/** What the page gives PolyKit about whose work it is and how new it is. */
+async function providerOf(c) {
+  let init = null;
+  let given = null;
+  const any = () => new Proxy(function f() {}, { get: (_t, k) => (k === 'then' || k === Symbol.iterator ? undefined : any()), apply: () => undefined });
+  globalThis.PolyKitAddons = { register: (_id, fn) => { init = fn; } };
+  delete require.cache[require.resolve('../renderer/main')];
+  require('../renderer/main');
+  const api = { invoke: async (ch, ...args) => (ch === 'status' || ch === 'cached' ? c.call(ch, ...args) : { success: false }), coursework: { registerProvider: (d) => { given = d; } }, views: { add: () => ({ querySelector: () => null, querySelectorAll: () => [] }), show() {} }, ui: { sheet: async () => null } };
+  await init(new Proxy(api, { get: (t, k) => (k in t ? t[k] : any()) }));
+  return given;
+}
+
+test('PolyKit is told whose work this is and how new it is, so tasks of two accounts stay apart', async () => {
+  const c = computer();
+  assert.equal((await providerOf(c)).account(), null);
+  c.signIn('https://a.example.edu', 7);
+  assert.deepEqual((await providerOf(c)).account(), { site: 'https://a.example.edu', user: 7 });
+  let essays = async () => [{ id: 4, name: 'Essay', duedate: 0 }];
+  Object.assign(c.client, {
+    getCourses: async () => [], getAssignments: (...a) => essays(...a), getQuizzes: async () => [], getGrades: async () => [], getAnnouncements: async () => [],
+    getRecentUpdates: async () => ({ updates: [] }), getNotificationsAndMessages: async () => ({ conversations: [] }),
+  });
+  const newness = async () => Date.parse((await providerOf(c)).syncedAt());
+  assert.ok((await c.call('sync', { force: true })).success);
+  assert.ok(Date.now() - await newness() < 5000);
+  // A sync that uses statuses read twenty minutes ago says so.
+  const old = Date.now() - 20 * 60 * 1000;
+  c.client.cache.set('sub_status:4', { ts: old, data: {} });
+  await c.call('sync');
+  assert.equal(await newness(), old);
+  // Moodle did not answer for the assignments: the kept ones are as old as they were.
+  essays = async () => { throw new Error('no answer'); };
+  await c.call('sync', { force: true });
+  assert.equal(await newness(), old);
+  mainMod.deactivate();
+});
